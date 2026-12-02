@@ -22,6 +22,7 @@ import {
     WalletSignTransactionError,
 } from '@solana/wallet-adapter-base';
 import {
+    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
     SolanaSignAndSendTransaction,
     type SolanaSignAndSendTransactionFeature,
     SolanaSignIn,
@@ -50,7 +51,6 @@ import {
     checkDecryptUtxosOutput,
     checkGrantViewOutput,
     checkPublicKeysOutput,
-    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
     type DecryptShieldedUtxosInput,
     type DecryptShieldedUtxosMethod,
     type DecryptShieldedUtxosOutput,
@@ -61,6 +61,7 @@ import {
     type GrantShieldedViewInput,
     type GrantShieldedViewMethod,
     type GrantShieldedViewOutput,
+    isRecord,
     parseDecryptRequests,
     parseDerivationMessageVersion,
     parseGrantViewDuration,
@@ -492,15 +493,13 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
     async #getShieldedPublicKeys(input?: GetShieldedPublicKeysInput): Promise<GetShieldedPublicKeysOutput> {
         return await this.#callShieldedKeys(
             () => {
-                if (input !== undefined && (input === null || typeof input !== 'object')) {
+                if (input !== undefined && !isRecord(input)) {
                     throw new WalletConfigError('Malformed getPublicKeys input');
                 }
                 return parseDerivationMessageVersion(input?.derivationMessageVersion);
             },
             (feature, account, derivationMessageVersion) =>
-                feature.getPublicKeys(
-                    derivationMessageVersion === undefined ? { account } : { account, derivationMessageVersion }
-                ),
+                feature.getPublicKeys({ account, ...(derivationMessageVersion && { derivationMessageVersion }) }),
             (output, derivationMessageVersion) =>
                 checkPublicKeysOutput(derivationMessageVersion ?? DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION, output)
         );
@@ -510,20 +509,18 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
     async #decryptShieldedUtxos(input: DecryptShieldedUtxosInput): Promise<DecryptShieldedUtxosOutput> {
         return await this.#callShieldedKeys(
             () => {
-                if (!input || typeof input !== 'object') {
-                    throw new WalletConfigError('Malformed decryptUtxos input');
-                }
+                if (!isRecord(input)) throw new WalletConfigError('Malformed decryptUtxos input');
                 return {
                     requests: parseDecryptRequests(input.requests),
                     derivationMessageVersion: parseDerivationMessageVersion(input.derivationMessageVersion),
                 };
             },
             (feature, account, { requests, derivationMessageVersion }) =>
-                feature.decryptUtxos(
-                    derivationMessageVersion === undefined
-                        ? { account, requests }
-                        : { account, requests, derivationMessageVersion }
-                ),
+                feature.decryptUtxos({
+                    account,
+                    requests,
+                    ...(derivationMessageVersion && { derivationMessageVersion }),
+                }),
             (output, { requests }) => checkDecryptUtxosOutput(requests, output)
         );
     }
@@ -532,21 +529,19 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
     async #grantShieldedView(input: GrantShieldedViewInput): Promise<GrantShieldedViewOutput> {
         return await this.#callShieldedKeys(
             () => {
-                if (!input || typeof input !== 'object') {
-                    throw new WalletConfigError('Malformed grantView input');
-                }
+                if (!isRecord(input)) throw new WalletConfigError('Malformed grantView input');
                 return {
                     durationSeconds: parseGrantViewDuration(input.durationSeconds),
                     derivationMessageVersion: parseDerivationMessageVersion(input.derivationMessageVersion),
                 };
             },
             (feature, account, { durationSeconds, derivationMessageVersion }) =>
-                feature.grantView(
-                    derivationMessageVersion === undefined
-                        ? { account, durationSeconds }
-                        : { account, durationSeconds, derivationMessageVersion }
-                ),
-            (output) => checkGrantViewOutput(output)
+                feature.grantView({
+                    account,
+                    durationSeconds,
+                    ...(derivationMessageVersion && { derivationMessageVersion }),
+                }),
+            checkGrantViewOutput
         );
     }
 

@@ -31,12 +31,6 @@ export type TSPPShieldedKeysFeature = {
 /** Version of the feature. */
 export type TSPPShieldedKeysVersion = '1.0.0';
 
-/** Protocol recorded on view grants. Callers do not pass it. */
-export const SHIELDED_KEYS_PROTOCOL = 'tspp-v1' as const;
-
-/** Key derivation and cipher this feature implements. A later protocol can be added as an optional field. */
-export type ShieldedKeysProtocol = typeof SHIELDED_KEYS_PROTOCOL;
-
 /**
  * Solana off-chain message format signed to derive TSPP shielded keys:
  * - `'v1'`: 64-byte Solana off-chain v1 message (Anza sRFC 38, default).
@@ -50,19 +44,10 @@ export type ShieldedDerivationMessageVersion = 'v0' | 'v1';
 /** Default off-chain derivation message format used when omitted. */
 export const DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION: ShieldedDerivationMessageVersion = 'v1';
 
-/** Byte length of a shielded address. */
-export const SHIELDED_ADDRESS_LENGTH = 99;
-
-/** Byte length of a tagged X25519 public key. */
-export const TAGGED_X25519_PUBLIC_KEY_LENGTH = 33;
-
-/** First byte of a tagged X25519 public key. */
-export const X25519_PUBLIC_KEY_TAG = 0x04;
-
 /** Byte length of the account nullifier secret returned by `decryptUtxos`. */
 export const SHIELDED_NULLIFIER_SECRET_LENGTH = 31;
 
-/** Longest view grant a wallet may issue. The wallet clamps longer requests. */
+/** Longest view grant a wallet may issue, in seconds. Wallets clamp longer requests. */
 export const SHIELDED_VIEW_GRANT_MAX_SECONDS = 30 * 60;
 
 /** Returns the account's public shielded address. */

@@ -1,11 +1,9 @@
-import { SHIELDED_KEYS_PROTOCOL, SHIELDED_VIEW_GRANT_MAX_SECONDS } from '@solana/wallet-standard-features';
+import { SHIELDED_VIEW_GRANT_MAX_SECONDS } from '@solana/wallet-standard-features';
 import { runInNewContext } from 'node:vm';
-import { buildKeyDerivationMessage } from '../shieldedKeys.js';
-import { ShieldedViewGrantStore } from '../shieldedViewGrant.js';
+import { buildKeyDerivationMessage, ShieldedViewGrantStore } from '../shieldedKeys.js';
 
 const origin = 'https://app.example';
 const account = 'Account11111111111111111111111111111111111111';
-const protocol = SHIELDED_KEYS_PROTOCOL;
 const now = 1_700_000_000_000;
 
 describe('ShieldedViewGrantStore', () => {
@@ -16,68 +14,71 @@ describe('ShieldedViewGrantStore', () => {
     });
 
     it('clamps a longer request to 30 minutes', () => {
-        const grant = store.grant({ origin, account, protocol, durationSeconds: 60 * 60, now });
+        const grant = store.grant({ origin, account, durationSeconds: 60 * 60, now });
         expect(grant.expiresAt).toBe(now + SHIELDED_VIEW_GRANT_MAX_SECONDS * 1000);
     });
 
     it('returns a live grant unchanged', () => {
-        const first = store.grant({ origin, account, protocol, durationSeconds: 60, now });
-        const again = store.grant({ origin, account, protocol, durationSeconds: 30 * 60, now: now + 1_000 });
+        const first = store.grant({ origin, account, durationSeconds: 60, now });
+        const again = store.grant({ origin, account, durationSeconds: 30 * 60, now: now + 1_000 });
         expect(again).toBe(first);
         expect(again.expiresAt).toBe(now + 60 * 1000);
     });
 
     it('treats a different origin as a different grant', () => {
-        store.grant({ origin, account, protocol, durationSeconds: 60, now });
-        expect(store.get('https://other.example', account, protocol, now)).toBeNull();
+        store.grant({ origin, account, durationSeconds: 60, now });
+        expect(store.get({ origin: 'https://other.example', account, now })).toBeNull();
     });
 
     it('drops the grant at expiresAt', () => {
-        const grant = store.grant({ origin, account, protocol, durationSeconds: 60, now });
-        expect(store.get(origin, account, protocol, grant.expiresAt - 1)).toBe(grant);
-        expect(store.get(origin, account, protocol, grant.expiresAt)).toBeNull();
+        const grant = store.grant({ origin, account, durationSeconds: 60, now });
+        expect(store.get({ origin, account, now: grant.expiresAt - 1 })).toBe(grant);
+        expect(store.get({ origin, account, now: grant.expiresAt })).toBeNull();
     });
 
-    it('revokes every origin for an account', () => {
+    it('revokes a single grant or every origin for an account', () => {
         const other = 'Other111111111111111111111111111111111111111';
-        store.grant({ origin, account, protocol, durationSeconds: 60, now });
-        store.grant({ origin: 'https://other.example', account, protocol, durationSeconds: 60, now });
-        store.grant({ origin, account: other, protocol, durationSeconds: 60, now });
+        store.grant({ origin, account, durationSeconds: 60, now });
+        store.grant({ origin: 'https://other.example', account, durationSeconds: 60, now });
+        store.grant({ origin, account: other, durationSeconds: 60, now });
+
+        store.revoke({ origin, account });
+        expect(store.get({ origin, account, now })).toBeNull();
+        expect(store.get({ origin: 'https://other.example', account, now })).not.toBeNull();
+
         store.revokeAccount(account);
-        expect(store.get(origin, account, protocol, now)).toBeNull();
-        expect(store.get('https://other.example', account, protocol, now)).toBeNull();
-        expect(store.get(origin, other, protocol, now)).not.toBeNull();
+        expect(store.get({ origin: 'https://other.example', account, now })).toBeNull();
+        expect(store.get({ origin, account: other, now })).not.toBeNull();
     });
 
     it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('rejects duration %s', (durationSeconds) => {
-        expect(() => store.grant({ origin, account, protocol, durationSeconds, now })).toThrow(RangeError);
+        expect(() => store.grant({ origin, account, durationSeconds, now })).toThrow(RangeError);
     });
 
     it('rejects an empty origin', () => {
-        expect(() => store.grant({ origin: '', account, protocol, durationSeconds: 60, now })).toThrow(RangeError);
+        expect(() => store.grant({ origin: '', account, durationSeconds: 60, now })).toThrow(RangeError);
     });
 
     it('isolates grants by derivationMessageVersion and defaults to v1', () => {
-        const g1 = store.grant({ origin, account, protocol, durationSeconds: 60, now });
+        const g1 = store.grant({ origin, account, durationSeconds: 60, now });
         expect(g1.derivationMessageVersion).toBe('v1');
-        expect(store.get(origin, account, protocol, now, 'v1')).toBe(g1);
-        expect(store.get(origin, account, protocol, now, 'v0')).toBeNull();
+        expect(store.get({ origin, account, derivationMessageVersion: 'v1', now })).toBe(g1);
+        expect(store.get({ origin, account, derivationMessageVersion: 'v0', now })).toBeNull();
 
         const g0 = store.grant({
             origin,
             account,
-            protocol,
             derivationMessageVersion: 'v0',
             durationSeconds: 120,
             now,
         });
         expect(g0.derivationMessageVersion).toBe('v0');
-        expect(store.get(origin, account, protocol, now, 'v0')).toBe(g0);
-        expect(store.get(origin, account, protocol, now, 'v1')).toBe(g1);
+        expect(store.get({ origin, account, derivationMessageVersion: 'v0', now })).toBe(g0);
+        expect(store.get({ origin, account, derivationMessageVersion: 'v1', now })).toBe(g1);
 
         store.revokeAccount(account);
-        expect(store.get(origin, account, protocol, now, 'v0')).toBeNull();
-        expect(store.get(origin, account, protocol, now, 'v1')).toBeNull();
+        expect(store.get({ origin, account, derivationMessageVersion: 'v0', now })).toBeNull();
+        expect(store.get({ origin, account, derivationMessageVersion: 'v1', now })).toBeNull();
     });
 
     it('rejects an invalid derivationMessageVersion', () => {
@@ -85,7 +86,6 @@ describe('ShieldedViewGrantStore', () => {
             store.grant({
                 origin,
                 account,
-                protocol,
                 derivationMessageVersion: 'v2' as 'v1',
                 durationSeconds: 60,
                 now,

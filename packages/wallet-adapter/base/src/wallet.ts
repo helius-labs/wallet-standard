@@ -63,22 +63,23 @@ interface ShieldedKeysMethods {
     grantShieldedView: GrantShieldedViewMethod;
 }
 
+function hasShieldedKeysMethods(adapter: Adapter): boolean {
+    const a = adapter as Partial<Record<keyof ShieldedKeysMethods, unknown>>;
+    return (
+        typeof a.getShieldedPublicKeys === 'function' &&
+        typeof a.decryptShieldedUtxos === 'function' &&
+        typeof a.grantShieldedView === 'function'
+    );
+}
+
 /** Return the adapter's shielded keys methods, bound to the adapter, if it has all of them. */
 function getShieldedKeysMethods(adapter: Adapter): ShieldedKeysMethods | undefined {
-    const { getShieldedPublicKeys, decryptShieldedUtxos, grantShieldedView } = adapter as Partial<
-        Record<keyof ShieldedKeysMethods, unknown>
-    >;
-    if (
-        typeof getShieldedPublicKeys !== 'function' ||
-        typeof decryptShieldedUtxos !== 'function' ||
-        typeof grantShieldedView !== 'function'
-    ) {
-        return undefined;
-    }
+    if (!hasShieldedKeysMethods(adapter)) return undefined;
+    const a = adapter as Adapter & ShieldedKeysMethods;
     return {
-        getShieldedPublicKeys: getShieldedPublicKeys.bind(adapter) as GetShieldedPublicKeysMethod,
-        decryptShieldedUtxos: decryptShieldedUtxos.bind(adapter) as DecryptShieldedUtxosMethod,
-        grantShieldedView: grantShieldedView.bind(adapter) as GrantShieldedViewMethod,
+        getShieldedPublicKeys: a.getShieldedPublicKeys.bind(adapter),
+        decryptShieldedUtxos: a.decryptShieldedUtxos.bind(adapter),
+        grantShieldedView: a.grantShieldedView.bind(adapter),
     };
 }
 
@@ -112,7 +113,7 @@ export class SolanaWalletAdapterWalletAccount extends ReadonlyWalletAccount {
         if ('signIn' in adapter) {
             features.push(SolanaSignIn);
         }
-        if (getShieldedKeysMethods(adapter)) {
+        if (hasShieldedKeysMethods(adapter)) {
             features.push(TSPPShieldedKeys);
         }
 
@@ -214,7 +215,7 @@ export class SolanaWalletAdapterWallet implements Wallet {
         }
 
         let shieldedKeysFeature: TSPPShieldedKeysFeature | undefined;
-        if (getShieldedKeysMethods(this.#adapter)) {
+        if (hasShieldedKeysMethods(this.#adapter)) {
             shieldedKeysFeature = {
                 [TSPPShieldedKeys]: {
                     version: '1.0.0',
@@ -457,25 +458,24 @@ export class SolanaWalletAdapterWallet implements Wallet {
     #getPublicKeys: TSPPGetPublicKeysMethod = async ({ account, derivationMessageVersion }) => {
         const methods = this.#shieldedKeysMethods(account);
         const version = parseDerivationMessageVersion(derivationMessageVersion);
-        return await (version === undefined
-            ? methods.getShieldedPublicKeys()
-            : methods.getShieldedPublicKeys({ derivationMessageVersion: version }));
+        return await (version
+            ? methods.getShieldedPublicKeys({ derivationMessageVersion: version })
+            : methods.getShieldedPublicKeys());
     };
 
     #decryptUtxos: TSPPDecryptUtxosMethod = async ({ account, requests, derivationMessageVersion }) => {
         const methods = this.#shieldedKeysMethods(account);
         const version = parseDerivationMessageVersion(derivationMessageVersion);
-        return await methods.decryptShieldedUtxos(
-            version === undefined ? { requests } : { requests, derivationMessageVersion: version }
-        );
+        return await methods.decryptShieldedUtxos({ requests, ...(version && { derivationMessageVersion: version }) });
     };
 
     #grantView: TSPPGrantViewMethod = async ({ account, durationSeconds, derivationMessageVersion }) => {
         const methods = this.#shieldedKeysMethods(account);
         const version = parseDerivationMessageVersion(derivationMessageVersion);
-        return await methods.grantShieldedView(
-            version === undefined ? { durationSeconds } : { durationSeconds, derivationMessageVersion: version }
-        );
+        return await methods.grantShieldedView({
+            durationSeconds,
+            ...(version && { derivationMessageVersion: version }),
+        });
     };
 
     #signIn: SolanaSignInMethod = async (...inputs) => {
