@@ -4,9 +4,9 @@ import type { WalletAccount } from '@wallet-standard/base';
 export const TSPPShieldedKeys = 'tspp:shieldedKeys';
 
 /**
- * The wallet holds the account's TSPP viewing and nullifier keys and answers
- * read requests with them. No method returns a secret key. Mirrors the read
- * side of the Zolana SDK's `ShieldedKeys` interface.
+ * The wallet holds the account's TSPP viewing key and answers read requests with it.
+ * `decryptUtxos` returns decrypted plaintexts and the account's 31-byte nullifier secret,
+ * and skips the user prompt while an unexpired view grant covers the origin and account.
  */
 export type TSPPShieldedKeysFeature = {
     /** Name of the feature. */
@@ -14,42 +14,76 @@ export type TSPPShieldedKeysFeature = {
         /** Version of the feature API. */
         readonly version: TSPPShieldedKeysVersion;
 
-        /** Return the account's public shielded address and viewing public keys. */
+        /** Return the account's shielded address and derivation message version. */
         readonly getPublicKeys: TSPPGetPublicKeysMethod;
 
-        /** Decrypt output ciphertexts with the account's viewing keys. */
-        readonly decrypt: TSPPDecryptMethod;
+        /** Decrypt output ciphertexts with the account's viewing key and return the nullifier secret. */
+        readonly decryptUtxos: TSPPDecryptUtxosMethod;
 
-        /** Derive nullifiers and merge recovery values with the account's nullifier key. */
-        readonly derive: TSPPDeriveMethod;
+        /**
+         * Approve `decryptUtxos` for this origin and account until `expiresAt`.
+         * A live grant is returned unchanged and is not extended.
+         */
+        readonly grantView: TSPPGrantViewMethod;
     };
 };
 
 /** Version of the feature. */
 export type TSPPShieldedKeysVersion = '1.0.0';
 
-/** Key derivation and cipher protocol. */
-export type TSPPShieldedKeysProtocol = 'tspp-v1';
+/** Protocol recorded on view grants. Callers do not pass it. */
+export const SHIELDED_KEYS_PROTOCOL = 'tspp-v1' as const;
 
-/** Returns the account's public keys. */
+/** Key derivation and cipher this feature implements. A later protocol can be added as an optional field. */
+export type ShieldedKeysProtocol = typeof SHIELDED_KEYS_PROTOCOL;
+
+/**
+ * Solana off-chain message format signed to derive TSPP shielded keys:
+ * - `'v1'`: 64-byte Solana off-chain v1 message (Anza sRFC 38, default).
+ * - `'v0'`: 99-byte Solana off-chain v0 message (legacy).
+ *
+ * `'v0'` and `'v1'` produce distinct shielded identities (`nullifier_pk` and `viewing_sk`).
+ * Wallets must fail closed when asked for an unsupported version and never silently fall back.
+ */
+export type ShieldedDerivationMessageVersion = 'v0' | 'v1';
+
+/** Default off-chain derivation message format used when omitted. */
+export const DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION: ShieldedDerivationMessageVersion = 'v1';
+
+/** Byte length of a shielded address. */
+export const SHIELDED_ADDRESS_LENGTH = 99;
+
+/** Byte length of a tagged X25519 public key. */
+export const TAGGED_X25519_PUBLIC_KEY_LENGTH = 33;
+
+/** First byte of a tagged X25519 public key. */
+export const X25519_PUBLIC_KEY_TAG = 0x04;
+
+/** Byte length of the account nullifier secret returned by `decryptUtxos`. */
+export const SHIELDED_NULLIFIER_SECRET_LENGTH = 31;
+
+/** Longest view grant a wallet may issue. The wallet clamps longer requests. */
+export const SHIELDED_VIEW_GRANT_MAX_SECONDS = 30 * 60;
+
+/** Returns the account's public shielded address. */
 export type TSPPGetPublicKeysMethod = (input: TSPPGetPublicKeysInput) => Promise<TSPPGetPublicKeysOutput>;
 
-/** Input for returning the account's public keys. */
+/** Input for returning the account's public shielded address. */
 export interface TSPPGetPublicKeysInput {
     /** Account to use. */
     readonly account: WalletAccount;
 
-    /** Protocol. */
-    readonly protocol: TSPPShieldedKeysProtocol;
+    /** Off-chain derivation message format. Defaults to `'v1'` when omitted. */
+    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
 }
 
-/** Output of returning the account's public keys. */
+/** Output of returning the account's public shielded address. */
 export interface TSPPGetPublicKeysOutput {
-    /** 99-byte shielded address: signing identity, nullifier public key, and tagged viewing public key. */
+    /** 99-byte shielded address: signer address, nullifier public key, viewing public key. */
     readonly shieldedAddress: Uint8Array;
 
-    /** 33-byte tagged X25519 viewing public keys held by the wallet, current first. */
-    readonly viewingPublicKeys: readonly Uint8Array[];
+    /** Off-chain derivation message format used to derive these keys. */
+    readonly derivationMessageVersion: ShieldedDerivationMessageVersion;
 }
 
 /** Cipher label of a ciphertext. */
@@ -76,73 +110,56 @@ export interface TSPPDecryptRequest {
     readonly label: TSPPDecryptLabel;
 }
 
-/** Decrypts ciphertexts. */
-export type TSPPDecryptMethod = (input: TSPPDecryptInput) => Promise<TSPPDecryptOutput>;
+/** Decrypts UTXO ciphertexts and returns the account's nullifier secret. */
+export type TSPPDecryptUtxosMethod = (input: TSPPDecryptUtxosInput) => Promise<TSPPDecryptUtxosOutput>;
 
-/** Input for decrypting ciphertexts. */
-export interface TSPPDecryptInput {
+/** Input for decrypting UTXO ciphertexts. */
+export interface TSPPDecryptUtxosInput {
     /** Account to use. */
     readonly account: WalletAccount;
 
-    /** Protocol. */
-    readonly protocol: TSPPShieldedKeysProtocol;
-
     /** Ciphertexts to decrypt. A malformed request rejects the batch. */
     readonly requests: readonly TSPPDecryptRequest[];
+
+    /** Off-chain derivation message format. Defaults to `'v1'` when omitted. */
+    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
 }
 
-/** Output of decrypting ciphertexts. */
-export interface TSPPDecryptOutput {
+/** Output of decrypting UTXO ciphertexts. */
+export interface TSPPDecryptUtxosOutput {
     /**
      * Raw cipher output, one per request in request order, each as long as its
      * ciphertext. Unauthenticated: the caller must verify the decoded commitment.
      */
     readonly plaintexts: readonly Uint8Array[];
+
+    /**
+     * The account's 31-byte nullifier secret. The app uses it with the SDK to compute
+     * nullifiers and merge outputs. A fresh copy on every successful response.
+     */
+    readonly nullifierSecret: Uint8Array;
 }
 
-/** One value to derive with the nullifier key. */
-export type TSPPDeriveRequest =
-    | {
-          /** Nullifier of an owned UTXO, for spent detection. */
-          readonly kind: 'nullifier';
-          /** 32-byte UTXO hash. */
-          readonly utxoHash: Uint8Array;
-          /** 32-byte UTXO blinding. */
-          readonly blinding: Uint8Array;
-      }
-    | {
-          /** Key of a merge output ciphertext, for merge recovery. */
-          readonly kind: 'mergeOutputKey';
-          /** 32-byte first nullifier of the merge. */
-          readonly firstNullifier: Uint8Array;
-      }
-    | {
-          /** Blinding of a merge output, for merge recovery. */
-          readonly kind: 'mergeOutputBlinding';
-          /** 32-byte first nullifier of the merge. */
-          readonly firstNullifier: Uint8Array;
-      };
+/** Approves `decryptUtxos` for this origin and account until `expiresAt`. */
+export type TSPPGrantViewMethod = (input: TSPPGrantViewInput) => Promise<TSPPGrantViewOutput>;
 
-/** Kind of a derived value. */
-export type TSPPDeriveKind = TSPPDeriveRequest['kind'];
-
-/** Derives values with the nullifier key. */
-export type TSPPDeriveMethod = (input: TSPPDeriveInput) => Promise<TSPPDeriveOutput>;
-
-/** Input for deriving values. */
-export interface TSPPDeriveInput {
+/** Input for requesting a shielded view grant. */
+export interface TSPPGrantViewInput {
     /** Account to use. */
     readonly account: WalletAccount;
 
-    /** Protocol. */
-    readonly protocol: TSPPShieldedKeysProtocol;
+    /**
+     * Requested lifetime in seconds. The wallet clamps this to
+     * `1..SHIELDED_VIEW_GRANT_MAX_SECONDS` and sets the expiry from its own clock.
+     */
+    readonly durationSeconds: number;
 
-    /** Values to derive. A malformed request rejects the batch. */
-    readonly requests: readonly TSPPDeriveRequest[];
+    /** Off-chain derivation message format. Defaults to `'v1'` when omitted. */
+    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
 }
 
-/** Output of deriving values. */
-export interface TSPPDeriveOutput {
-    /** 32-byte values, one per request in request order. */
-    readonly values: readonly Uint8Array[];
+/** Output of requesting a shielded view grant. */
+export interface TSPPGrantViewOutput {
+    /** Unix milliseconds on the wallet clock when the grant expires. */
+    readonly expiresAt: number;
 }

@@ -47,22 +47,23 @@ import {
 import { arraysEqual } from '@wallet-standard/wallet';
 import bs58 from 'bs58';
 import {
-    assertShieldedKeysProtocol,
-    checkDecryptOutput,
-    checkDeriveOutput,
+    checkDecryptUtxosOutput,
+    checkGrantViewOutput,
     checkPublicKeysOutput,
-    type DecryptShieldedInput,
-    type DecryptShieldedMethod,
-    type DecryptShieldedOutput,
-    type DeriveShieldedInput,
-    type DeriveShieldedMethod,
-    type DeriveShieldedOutput,
+    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
+    type DecryptShieldedUtxosInput,
+    type DecryptShieldedUtxosMethod,
+    type DecryptShieldedUtxosOutput,
     type GetShieldedPublicKeysInput,
     type GetShieldedPublicKeysMethod,
     type GetShieldedPublicKeysOutput,
     getShieldedKeysFeature,
+    type GrantShieldedViewInput,
+    type GrantShieldedViewMethod,
+    type GrantShieldedViewOutput,
     parseDecryptRequests,
-    parseDeriveRequests,
+    parseDerivationMessageVersion,
+    parseGrantViewDuration,
     WalletShieldedKeysError,
 } from './shieldedKeys.js';
 
@@ -244,12 +245,12 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
 
         if (getShieldedKeysFeature(this.#wallet.features) && this.#account?.features.includes(TSPPShieldedKeys)) {
             this.getShieldedPublicKeys = this.#getShieldedPublicKeys;
-            this.decryptShielded = this.#decryptShielded;
-            this.deriveShielded = this.#deriveShielded;
+            this.decryptShieldedUtxos = this.#decryptShieldedUtxos;
+            this.grantShieldedView = this.#grantShieldedView;
         } else {
             delete this.getShieldedPublicKeys;
-            delete this.decryptShielded;
-            delete this.deriveShielded;
+            delete this.decryptShieldedUtxos;
+            delete this.grantShieldedView;
         }
 
         if (SolanaSignIn in this.#wallet.features) {
@@ -488,42 +489,72 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
     }
 
     getShieldedPublicKeys: GetShieldedPublicKeysMethod | undefined;
-    async #getShieldedPublicKeys(input: GetShieldedPublicKeysInput): Promise<GetShieldedPublicKeysOutput> {
+    async #getShieldedPublicKeys(input?: GetShieldedPublicKeysInput): Promise<GetShieldedPublicKeysOutput> {
         return await this.#callShieldedKeys(
-            input,
-            () => undefined,
-            (feature, account, protocol) => feature.getPublicKeys({ account, protocol }),
-            checkPublicKeysOutput
+            () => {
+                if (input !== undefined && (input === null || typeof input !== 'object')) {
+                    throw new WalletConfigError('Malformed getPublicKeys input');
+                }
+                return parseDerivationMessageVersion(input?.derivationMessageVersion);
+            },
+            (feature, account, derivationMessageVersion) =>
+                feature.getPublicKeys(
+                    derivationMessageVersion === undefined ? { account } : { account, derivationMessageVersion }
+                ),
+            (output, derivationMessageVersion) =>
+                checkPublicKeysOutput(derivationMessageVersion ?? DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION, output)
         );
     }
 
-    decryptShielded: DecryptShieldedMethod | undefined;
-    async #decryptShielded(input: DecryptShieldedInput): Promise<DecryptShieldedOutput> {
+    decryptShieldedUtxos: DecryptShieldedUtxosMethod | undefined;
+    async #decryptShieldedUtxos(input: DecryptShieldedUtxosInput): Promise<DecryptShieldedUtxosOutput> {
         return await this.#callShieldedKeys(
-            input,
-            () => parseDecryptRequests(input?.requests),
-            (feature, account, protocol, requests) => feature.decrypt({ account, protocol, requests }),
-            (output, requests) => checkDecryptOutput(requests, output)
+            () => {
+                if (!input || typeof input !== 'object') {
+                    throw new WalletConfigError('Malformed decryptUtxos input');
+                }
+                return {
+                    requests: parseDecryptRequests(input.requests),
+                    derivationMessageVersion: parseDerivationMessageVersion(input.derivationMessageVersion),
+                };
+            },
+            (feature, account, { requests, derivationMessageVersion }) =>
+                feature.decryptUtxos(
+                    derivationMessageVersion === undefined
+                        ? { account, requests }
+                        : { account, requests, derivationMessageVersion }
+                ),
+            (output, { requests }) => checkDecryptUtxosOutput(requests, output)
         );
     }
 
-    deriveShielded: DeriveShieldedMethod | undefined;
-    async #deriveShielded(input: DeriveShieldedInput): Promise<DeriveShieldedOutput> {
+    grantShieldedView: GrantShieldedViewMethod | undefined;
+    async #grantShieldedView(input: GrantShieldedViewInput): Promise<GrantShieldedViewOutput> {
         return await this.#callShieldedKeys(
-            input,
-            () => parseDeriveRequests(input?.requests),
-            (feature, account, protocol, requests) => feature.derive({ account, protocol, requests }),
-            (output, requests) => checkDeriveOutput(requests, output)
+            () => {
+                if (!input || typeof input !== 'object') {
+                    throw new WalletConfigError('Malformed grantView input');
+                }
+                return {
+                    durationSeconds: parseGrantViewDuration(input.durationSeconds),
+                    derivationMessageVersion: parseDerivationMessageVersion(input.derivationMessageVersion),
+                };
+            },
+            (feature, account, { durationSeconds, derivationMessageVersion }) =>
+                feature.grantView(
+                    derivationMessageVersion === undefined
+                        ? { account, durationSeconds }
+                        : { account, durationSeconds, derivationMessageVersion }
+                ),
+            (output) => checkGrantViewOutput(output)
         );
     }
 
     async #callShieldedKeys<P, T>(
-        input: { protocol: unknown } | undefined,
         parseInput: () => P,
         call: (
             feature: TSPPShieldedKeysFeature[typeof TSPPShieldedKeys],
             account: WalletAccount,
-            protocol: 'tspp-v1',
             parsed: P
         ) => Promise<unknown>,
         checkOutput: (output: unknown, parsed: P) => T
@@ -531,8 +562,6 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         try {
             const account = this.#account;
             if (!account) throw new WalletNotConnectedError();
-            const protocol = input?.protocol;
-            assertShieldedKeysProtocol(protocol);
             // The wallet and the output check use this copy, never the caller's objects.
             const parsed = parseInput();
 
@@ -544,7 +573,7 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
 
             let output: unknown;
             try {
-                output = await call(feature, account, protocol, parsed);
+                output = await call(feature, account, parsed);
             } catch {
                 throw new WalletShieldedKeysError('Wallet denied or failed the shielded keys request');
             }

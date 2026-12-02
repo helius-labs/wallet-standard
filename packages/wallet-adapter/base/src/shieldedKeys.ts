@@ -1,16 +1,35 @@
-import { WalletConfigError, WalletError } from '@solana/wallet-adapter-base';
+import * as WalletAdapterBase from '@solana/wallet-adapter-base';
 import {
+    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
+    SHIELDED_ADDRESS_LENGTH,
+    SHIELDED_KEYS_PROTOCOL,
+    SHIELDED_NULLIFIER_SECRET_LENGTH,
+    SHIELDED_VIEW_GRANT_MAX_SECONDS,
+    TAGGED_X25519_PUBLIC_KEY_LENGTH,
     TSPPShieldedKeys,
-    type TSPPDecryptInput,
-    type TSPPDecryptOutput,
+    X25519_PUBLIC_KEY_TAG,
+    type ShieldedDerivationMessageVersion,
     type TSPPDecryptRequest,
-    type TSPPDeriveInput,
-    type TSPPDeriveOutput,
-    type TSPPDeriveRequest,
+    type TSPPDecryptUtxosInput,
+    type TSPPDecryptUtxosOutput,
     type TSPPGetPublicKeysInput,
     type TSPPGetPublicKeysOutput,
+    type TSPPGrantViewInput,
+    type TSPPGrantViewOutput,
     type TSPPShieldedKeysFeature,
 } from '@solana/wallet-standard-features';
+
+const { WalletConfigError, WalletError } = WalletAdapterBase;
+
+export {
+    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
+    SHIELDED_ADDRESS_LENGTH,
+    SHIELDED_KEYS_PROTOCOL,
+    SHIELDED_NULLIFIER_SECRET_LENGTH,
+    SHIELDED_VIEW_GRANT_MAX_SECONDS,
+    TAGGED_X25519_PUBLIC_KEY_LENGTH,
+    X25519_PUBLIC_KEY_TAG,
+};
 
 /** Input of `getShieldedPublicKeys` on an adapter. The adapter supplies the account. */
 export type GetShieldedPublicKeysInput = Omit<TSPPGetPublicKeysInput, 'account'>;
@@ -19,42 +38,43 @@ export type GetShieldedPublicKeysInput = Omit<TSPPGetPublicKeysInput, 'account'>
 export type GetShieldedPublicKeysOutput = TSPPGetPublicKeysOutput;
 
 /** `getShieldedPublicKeys` on an adapter. */
-export type GetShieldedPublicKeysMethod = (input: GetShieldedPublicKeysInput) => Promise<GetShieldedPublicKeysOutput>;
+export type GetShieldedPublicKeysMethod = (input?: GetShieldedPublicKeysInput) => Promise<GetShieldedPublicKeysOutput>;
 
-/** Input of `decryptShielded` on an adapter. The adapter supplies the account. */
-export type DecryptShieldedInput = Omit<TSPPDecryptInput, 'account'>;
+/** Input of `decryptShieldedUtxos` on an adapter. The adapter supplies the account. */
+export type DecryptShieldedUtxosInput = Omit<TSPPDecryptUtxosInput, 'account'>;
 
-/** Output of `decryptShielded` on an adapter. */
-export type DecryptShieldedOutput = TSPPDecryptOutput;
+/** Output of `decryptShieldedUtxos` on an adapter. */
+export type DecryptShieldedUtxosOutput = TSPPDecryptUtxosOutput;
 
-/** `decryptShielded` on an adapter. */
-export type DecryptShieldedMethod = (input: DecryptShieldedInput) => Promise<DecryptShieldedOutput>;
+/** `decryptShieldedUtxos` on an adapter. */
+export type DecryptShieldedUtxosMethod = (input: DecryptShieldedUtxosInput) => Promise<DecryptShieldedUtxosOutput>;
 
-/** Input of `deriveShielded` on an adapter. The adapter supplies the account. */
-export type DeriveShieldedInput = Omit<TSPPDeriveInput, 'account'>;
+/** Input of `grantShieldedView` on an adapter. The adapter supplies the account. */
+export type GrantShieldedViewInput = Omit<TSPPGrantViewInput, 'account'>;
 
-/** Output of `deriveShielded` on an adapter. */
-export type DeriveShieldedOutput = TSPPDeriveOutput;
+/** Output of `grantShieldedView` on an adapter. */
+export type GrantShieldedViewOutput = TSPPGrantViewOutput;
 
-/** `deriveShielded` on an adapter. */
-export type DeriveShieldedMethod = (input: DeriveShieldedInput) => Promise<DeriveShieldedOutput>;
+/** `grantShieldedView` on an adapter. */
+export type GrantShieldedViewMethod = (input: GrantShieldedViewInput) => Promise<GrantShieldedViewOutput>;
 
-/** The wallet denied or failed a shielded keys request. Wallet error details are dropped. */
-export class WalletShieldedKeysError extends WalletError {
+type WalletErrorConstructor = new (message?: string, error?: unknown) => WalletAdapterBase.WalletError;
+
+class FallbackWalletShieldedKeysError extends WalletError {
     name = 'WalletShieldedKeysError';
 }
 
-/** Byte length of a shielded address. */
-export const SHIELDED_ADDRESS_LENGTH = 99;
-
-/** Byte length of a tagged X25519 public key. */
-export const TAGGED_X25519_PUBLIC_KEY_LENGTH = 33;
-
-/** First byte of a tagged X25519 public key. */
-export const X25519_PUBLIC_KEY_TAG = 0x04;
+/**
+ * The wallet denied or failed a shielded keys request. Wallet error details are dropped.
+ * Uses `WalletShieldedKeysError` from `@solana/wallet-adapter-base` when present so `instanceof`
+ * checks work across packages.
+ */
+export const WalletShieldedKeysError: WalletErrorConstructor =
+    (WalletAdapterBase as { WalletShieldedKeysError?: WalletErrorConstructor }).WalletShieldedKeysError ??
+    FallbackWalletShieldedKeysError;
+export type WalletShieldedKeysError = WalletAdapterBase.WalletError;
 
 const SALT_LENGTH = 16;
-const FIELD_LENGTH = 32;
 const MAX_U32 = 0xffffffff;
 
 /** Return the wallet's `tspp:shieldedKeys` feature if it has version 1.0.0 and all methods. */
@@ -64,8 +84,8 @@ export function getShieldedKeysFeature(features: object): TSPPShieldedKeysFeatur
         typeof feature === 'object' &&
         feature.version === '1.0.0' &&
         typeof feature.getPublicKeys === 'function' &&
-        typeof feature.decrypt === 'function' &&
-        typeof feature.derive === 'function'
+        typeof feature.decryptUtxos === 'function' &&
+        typeof feature.grantView === 'function'
         ? feature
         : undefined;
 }
@@ -95,13 +115,19 @@ function isU32(value: unknown): value is number {
     return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_U32;
 }
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-    return a.length === b.length && a.every((byte, i) => byte === b[i]);
+/** Validate an optional derivation message version, rejecting unknown values. */
+export function parseDerivationMessageVersion(version: unknown): ShieldedDerivationMessageVersion | undefined {
+    if (version === undefined) return undefined;
+    if (version === 'v0' || version === 'v1') return version;
+    throw new WalletConfigError('Shielded derivation message version must be "v0" or "v1"');
 }
 
-/** Reject a protocol other than `tspp-v1`. */
-export function assertShieldedKeysProtocol(protocol: unknown): asserts protocol is 'tspp-v1' {
-    if (protocol !== 'tspp-v1') throw new WalletConfigError('Unsupported shielded keys protocol');
+/** Validate a view grant duration in seconds. The wallet clamps values above the 30-minute maximum. */
+export function parseGrantViewDuration(durationSeconds: unknown): number {
+    if (typeof durationSeconds !== 'number' || !Number.isFinite(durationSeconds) || durationSeconds < 1) {
+        throw new WalletConfigError('Shielded view grant duration must be at least 1 second');
+    }
+    return durationSeconds;
 }
 
 /**
@@ -135,70 +161,55 @@ export function parseDecryptRequests(requests: unknown): TSPPDecryptRequest[] {
 }
 
 /**
- * Validate a derive batch, rejecting build-only kinds, and return a copy built from
- * plain objects and new byte arrays.
+ * Validate the wallet's public keys and return a copy. The embedded viewing key
+ * must carry the X25519 tag and `derivationMessageVersion` must match the requested
+ * (or default) version so a wallet cannot silently fall back.
  */
-export function parseDeriveRequests(requests: unknown): TSPPDeriveRequest[] {
-    if (!Array.isArray(requests)) throw new WalletConfigError('Derive requests must be an array');
-    return Array.from(requests as unknown[], (request): TSPPDeriveRequest => {
-        if (!request || typeof request !== 'object') throw new WalletConfigError('Malformed derive request');
-        const r = request as { kind?: unknown; utxoHash?: unknown; blinding?: unknown; firstNullifier?: unknown };
-        const kind = r.kind;
-        if (kind === 'nullifier') {
-            const utxoHash = copyBytes(r.utxoHash, FIELD_LENGTH);
-            const blinding = copyBytes(r.blinding, FIELD_LENGTH);
-            if (utxoHash && blinding) return { kind, utxoHash, blinding };
-        } else if (kind === 'mergeOutputKey' || kind === 'mergeOutputBlinding') {
-            const firstNullifier = copyBytes(r.firstNullifier, FIELD_LENGTH);
-            if (firstNullifier) return { kind, firstNullifier };
-        }
-        throw new WalletConfigError('Malformed derive request');
-    });
-}
-
-/**
- * Validate the wallet's public keys and return copies. The first viewing key must be
- * the one in the shielded address, or every decryption under it would yield noise.
- */
-export function checkPublicKeysOutput(output: unknown): TSPPGetPublicKeysOutput {
+export function checkPublicKeysOutput(
+    expectedVersion: ShieldedDerivationMessageVersion,
+    output: unknown
+): TSPPGetPublicKeysOutput {
     const o = output as Partial<Record<keyof TSPPGetPublicKeysOutput, unknown>> | null;
     const shieldedAddress = copyBytes(o?.shieldedAddress, SHIELDED_ADDRESS_LENGTH);
-    const keys = o?.viewingPublicKeys;
-    const viewingPublicKeys = Array.isArray(keys) ? Array.from(keys as unknown[], copyTaggedPublicKey) : [];
-    const current = viewingPublicKeys[0];
+    const viewingKeyOffset = SHIELDED_ADDRESS_LENGTH - TAGGED_X25519_PUBLIC_KEY_LENGTH;
+    const derivationMessageVersion = o?.derivationMessageVersion;
     if (
         !shieldedAddress ||
-        !current ||
-        !viewingPublicKeys.every((key): key is Uint8Array => key !== undefined) ||
-        !bytesEqual(current, shieldedAddress.subarray(SHIELDED_ADDRESS_LENGTH - TAGGED_X25519_PUBLIC_KEY_LENGTH))
+        shieldedAddress[viewingKeyOffset] !== X25519_PUBLIC_KEY_TAG ||
+        derivationMessageVersion !== expectedVersion
     ) {
         throw new WalletShieldedKeysError('Wallet returned invalid shielded public keys');
     }
-    return { shieldedAddress, viewingPublicKeys };
+    return { shieldedAddress, derivationMessageVersion: expectedVersion };
 }
 
-/** Validate the wallet's plaintexts against the parsed requests and return copies. */
-export function checkDecryptOutput(requests: readonly TSPPDecryptRequest[], output: unknown): TSPPDecryptOutput {
-    const plaintexts = (output as Partial<TSPPDecryptOutput> | null)?.plaintexts;
+/** Validate the wallet's decrypted UTXOs and 31-byte nullifier secret and return copies. */
+export function checkDecryptUtxosOutput(
+    requests: readonly TSPPDecryptRequest[],
+    output: unknown
+): TSPPDecryptUtxosOutput {
+    const o = output as Partial<Record<keyof TSPPDecryptUtxosOutput, unknown>> | null;
+    const plaintexts = o?.plaintexts;
     const copies =
         Array.isArray(plaintexts) && plaintexts.length === requests.length
             ? requests.map((request, i) => copyBytes((plaintexts as unknown[])[i], request.ciphertext.length))
             : [];
-    if (copies.length !== requests.length || !copies.every((copy): copy is Uint8Array => copy !== undefined)) {
-        throw new WalletShieldedKeysError('Wallet returned invalid plaintexts');
+    const nullifierSecret = copyBytes(o?.nullifierSecret, SHIELDED_NULLIFIER_SECRET_LENGTH);
+    if (
+        !nullifierSecret ||
+        copies.length !== requests.length ||
+        !copies.every((copy): copy is Uint8Array => copy !== undefined)
+    ) {
+        throw new WalletShieldedKeysError('Wallet returned invalid decrypted UTXOs');
     }
-    return { plaintexts: copies };
+    return { plaintexts: copies, nullifierSecret };
 }
 
-/** Validate the wallet's derived values against the parsed requests and return copies. */
-export function checkDeriveOutput(requests: readonly TSPPDeriveRequest[], output: unknown): TSPPDeriveOutput {
-    const values = (output as Partial<TSPPDeriveOutput> | null)?.values;
-    const copies =
-        Array.isArray(values) && values.length === requests.length
-            ? Array.from(values as unknown[], (value) => copyBytes(value, FIELD_LENGTH))
-            : [];
-    if (copies.length !== requests.length || !copies.every((copy): copy is Uint8Array => copy !== undefined)) {
-        throw new WalletShieldedKeysError('Wallet returned invalid derived values');
+/** Validate the wallet's view grant output and return a copy. */
+export function checkGrantViewOutput(output: unknown): TSPPGrantViewOutput {
+    const expiresAt = (output as Partial<Record<keyof TSPPGrantViewOutput, unknown>> | null)?.expiresAt;
+    if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+        throw new WalletShieldedKeysError('Wallet returned an invalid shielded view grant');
     }
-    return { values: copies };
+    return { expiresAt };
 }
