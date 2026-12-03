@@ -28,13 +28,15 @@
     "scripts": {
         "clean": "shx mkdir -p lib && shx rm -rf lib",
         "package": "shx mkdir -p lib/cjs && shx echo '{ \"type\": \"commonjs\" }' > lib/cjs/package.json",
+        "prepare": "tsc --build tsconfig.all.json && pnpm run package",
         "test": "jest"
     },
     "dependencies": {
         "@noble/curves": "^1.8.2",
         "@solana/addresses": "^8.4.0",
         "@solana/wallet-standard-chains": "workspace:^",
-        "@solana/wallet-standard-features": "workspace:^"
+        "@solana/wallet-standard-features": "workspace:^",
+        "@wallet-standard/base": "^1.1.0"
     },
     "devDependencies": {
         "@types/jest": "^29.5.14",
