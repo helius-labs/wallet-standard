@@ -22,7 +22,7 @@ import {
     WalletSignTransactionError,
 } from '@solana/wallet-adapter-base';
 import {
-    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
+    DEFAULT_SHIELDED_KEYS_VERSION,
     SolanaSignAndSendTransaction,
     type SolanaSignAndSendTransactionFeature,
     SolanaSignIn,
@@ -63,8 +63,8 @@ import {
     type GrantShieldedViewOutput,
     isRecord,
     parseDecryptRequests,
-    parseDerivationMessageVersion,
     parseGrantViewDuration,
+    parseShieldedKeysVersion,
     WalletShieldedKeysError,
 } from './shieldedKeys.js';
 
@@ -496,12 +496,10 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
                 if (input !== undefined && !isRecord(input)) {
                     throw new WalletConfigError('Malformed getPublicKeys input');
                 }
-                return parseDerivationMessageVersion(input?.derivationMessageVersion);
+                return parseShieldedKeysVersion(input?.version);
             },
-            (feature, account, derivationMessageVersion) =>
-                feature.getPublicKeys({ account, ...(derivationMessageVersion && { derivationMessageVersion }) }),
-            (output, derivationMessageVersion) =>
-                checkPublicKeysOutput(derivationMessageVersion ?? DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION, output)
+            (feature, account, version) => feature.getPublicKeys({ account, ...(version && { version }) }),
+            (output, version) => checkPublicKeysOutput(version ?? DEFAULT_SHIELDED_KEYS_VERSION, output)
         );
     }
 
@@ -512,14 +510,14 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
                 if (!isRecord(input)) throw new WalletConfigError('Malformed decryptUtxos input');
                 return {
                     requests: parseDecryptRequests(input.requests),
-                    derivationMessageVersion: parseDerivationMessageVersion(input.derivationMessageVersion),
+                    version: parseShieldedKeysVersion(input.version),
                 };
             },
-            (feature, account, { requests, derivationMessageVersion }) =>
+            (feature, account, { requests, version }) =>
                 feature.decryptUtxos({
                     account,
                     requests,
-                    ...(derivationMessageVersion && { derivationMessageVersion }),
+                    ...(version && { version }),
                 }),
             (output, { requests }) => checkDecryptUtxosOutput(requests, output)
         );
@@ -532,14 +530,14 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
                 if (!isRecord(input)) throw new WalletConfigError('Malformed grantView input');
                 return {
                     durationSeconds: parseGrantViewDuration(input.durationSeconds),
-                    derivationMessageVersion: parseDerivationMessageVersion(input.derivationMessageVersion),
+                    version: parseShieldedKeysVersion(input.version),
                 };
             },
-            (feature, account, { durationSeconds, derivationMessageVersion }) =>
+            (feature, account, { durationSeconds, version }) =>
                 feature.grantView({
                     account,
                     durationSeconds,
-                    ...(derivationMessageVersion && { derivationMessageVersion }),
+                    ...(version && { version }),
                 }),
             checkGrantViewOutput
         );

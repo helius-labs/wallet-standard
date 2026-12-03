@@ -59,34 +59,34 @@ describe('ShieldedViewGrantStore', () => {
         expect(() => store.grant({ origin: '', account, durationSeconds: 60, now })).toThrow(RangeError);
     });
 
-    it('isolates grants by derivationMessageVersion and defaults to v1', () => {
+    it('isolates grants by version and defaults to v1', () => {
         const g1 = store.grant({ origin, account, durationSeconds: 60, now });
-        expect(g1.derivationMessageVersion).toBe('v1');
-        expect(store.get({ origin, account, derivationMessageVersion: 'v1', now })).toBe(g1);
-        expect(store.get({ origin, account, derivationMessageVersion: 'v0', now })).toBeNull();
+        expect(g1.version).toBe('v1');
+        expect(store.get({ origin, account, version: 'v1', now })).toBe(g1);
+        expect(store.get({ origin, account, version: 'v0', now })).toBeNull();
 
         const g0 = store.grant({
             origin,
             account,
-            derivationMessageVersion: 'v0',
+            version: 'v0',
             durationSeconds: 120,
             now,
         });
-        expect(g0.derivationMessageVersion).toBe('v0');
-        expect(store.get({ origin, account, derivationMessageVersion: 'v0', now })).toBe(g0);
-        expect(store.get({ origin, account, derivationMessageVersion: 'v1', now })).toBe(g1);
+        expect(g0.version).toBe('v0');
+        expect(store.get({ origin, account, version: 'v0', now })).toBe(g0);
+        expect(store.get({ origin, account, version: 'v1', now })).toBe(g1);
 
         store.revokeAccount(account);
-        expect(store.get({ origin, account, derivationMessageVersion: 'v0', now })).toBeNull();
-        expect(store.get({ origin, account, derivationMessageVersion: 'v1', now })).toBeNull();
+        expect(store.get({ origin, account, version: 'v0', now })).toBeNull();
+        expect(store.get({ origin, account, version: 'v1', now })).toBeNull();
     });
 
-    it('rejects an invalid derivationMessageVersion', () => {
+    it('rejects an invalid version', () => {
         expect(() =>
             store.grant({
                 origin,
                 account,
-                derivationMessageVersion: 'v2' as 'v1',
+                version: 'v2' as 'v1',
                 durationSeconds: 60,
                 now,
             })
@@ -127,7 +127,7 @@ describe('buildKeyDerivationMessage', () => {
         expect(Buffer.from(buildKeyDerivationMessage(foreign)).toString('hex')).toBe(GOLDEN_V1_HEX_07);
     });
 
-    it('rejects invalid signer length or derivation message version', () => {
+    it('rejects invalid signer length or version', () => {
         expect(() => buildKeyDerivationMessage(new Uint8Array(31))).toThrow(RangeError);
         expect(() => buildKeyDerivationMessage(new Uint8Array(32), 'v2' as 'v1')).toThrow(RangeError);
     });

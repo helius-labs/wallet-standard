@@ -1,6 +1,6 @@
 import type { WalletAccount } from '@wallet-standard/base';
 
-/** Name of the feature. Custom; not an official Solana feature. */
+/** Name of the feature. */
 export const TSPPShieldedKeys = 'tspp:shieldedKeys';
 
 /**
@@ -14,7 +14,7 @@ export type TSPPShieldedKeysFeature = {
         /** Version of the feature API. */
         readonly version: TSPPShieldedKeysVersion;
 
-        /** Return the account's shielded address and derivation message version. */
+        /** Return the account's shielded address and key version. */
         readonly getPublicKeys: TSPPGetPublicKeysMethod;
 
         /** Decrypt output ciphertexts with the account's viewing key and return the nullifier secret. */
@@ -32,17 +32,17 @@ export type TSPPShieldedKeysFeature = {
 export type TSPPShieldedKeysVersion = '1.0.0';
 
 /**
- * Solana off-chain message format signed to derive TSPP shielded keys:
+ * Shielded key derivation version:
  * - `'v1'`: 64-byte Solana off-chain v1 message (Anza sRFC 38, default).
  * - `'v0'`: 99-byte Solana off-chain v0 message (legacy).
  *
  * `'v0'` and `'v1'` produce distinct shielded identities (`nullifier_pk` and `viewing_sk`).
  * Wallets must fail closed when asked for an unsupported version and never silently fall back.
  */
-export type ShieldedDerivationMessageVersion = 'v0' | 'v1';
+export type ShieldedKeysVersion = 'v0' | 'v1';
 
-/** Default off-chain derivation message format used when omitted. */
-export const DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION: ShieldedDerivationMessageVersion = 'v1';
+/** Default shielded key version used when omitted. */
+export const DEFAULT_SHIELDED_KEYS_VERSION: ShieldedKeysVersion = 'v1';
 
 /** Byte length of the account nullifier secret returned by `decryptUtxos`. */
 export const SHIELDED_NULLIFIER_SECRET_LENGTH = 31;
@@ -58,8 +58,8 @@ export interface TSPPGetPublicKeysInput {
     /** Account to use. */
     readonly account: WalletAccount;
 
-    /** Off-chain derivation message format. Defaults to `'v1'` when omitted. */
-    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
+    /** Shielded key version. Defaults to `'v1'` when omitted. */
+    readonly version?: ShieldedKeysVersion;
 }
 
 /** Output of returning the account's public shielded address. */
@@ -67,12 +67,9 @@ export interface TSPPGetPublicKeysOutput {
     /** 99-byte shielded address: signer address, nullifier public key, viewing public key. */
     readonly shieldedAddress: Uint8Array;
 
-    /** Off-chain derivation message format used to derive these keys. */
-    readonly derivationMessageVersion: ShieldedDerivationMessageVersion;
+    /** Shielded key version used to derive these keys. */
+    readonly version: ShieldedKeysVersion;
 }
-
-/** Cipher label of a ciphertext. */
-export type TSPPDecryptLabel = 'transfer' | 'ringDeposit';
 
 /** One ciphertext to decrypt. */
 export interface TSPPDecryptRequest {
@@ -88,11 +85,8 @@ export interface TSPPDecryptRequest {
     /** 16-byte transaction salt. */
     readonly salt: Uint8Array;
 
-    /** Output slot index, a u32. Zero for a ring deposit. */
+    /** Output slot index, a u32. */
     readonly slotIndex: number;
-
-    /** Cipher label. */
-    readonly label: TSPPDecryptLabel;
 }
 
 /** Decrypts UTXO ciphertexts and returns the account's nullifier secret. */
@@ -103,20 +97,21 @@ export interface TSPPDecryptUtxosInput {
     /** Account to use. */
     readonly account: WalletAccount;
 
-    /** Ciphertexts to decrypt. A malformed request rejects the batch. */
+    /** Ciphertexts to decrypt. Entries that cannot be decrypted return `undefined` at the corresponding index. */
     readonly requests: readonly TSPPDecryptRequest[];
 
-    /** Off-chain derivation message format. Defaults to `'v1'` when omitted. */
-    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
+    /** Shielded key version. Defaults to `'v1'` when omitted. */
+    readonly version?: ShieldedKeysVersion;
 }
 
 /** Output of decrypting UTXO ciphertexts. */
 export interface TSPPDecryptUtxosOutput {
     /**
-     * Raw cipher output, one per request in request order, each as long as its
-     * ciphertext. Unauthenticated: the caller must verify the decoded commitment.
+     * Raw cipher output, one per request in request order (each as long as its ciphertext),
+     * or `undefined` when that request could not be decrypted.
+     * Unauthenticated: the caller must verify the decoded commitment.
      */
-    readonly plaintexts: readonly Uint8Array[];
+    readonly plaintexts: readonly (Uint8Array | undefined)[];
 
     /**
      * The account's 31-byte nullifier secret. The app uses it with the SDK to compute
@@ -139,8 +134,8 @@ export interface TSPPGrantViewInput {
      */
     readonly durationSeconds: number;
 
-    /** Off-chain derivation message format. Defaults to `'v1'` when omitted. */
-    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
+    /** Shielded key version. Defaults to `'v1'` when omitted. */
+    readonly version?: ShieldedKeysVersion;
 }
 
 /** Output of requesting a shielded view grant. */

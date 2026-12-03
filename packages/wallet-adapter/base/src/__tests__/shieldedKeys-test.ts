@@ -9,11 +9,11 @@ import {
     WalletReadyState,
 } from '@solana/wallet-adapter-base';
 import {
-    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
+    DEFAULT_SHIELDED_KEYS_VERSION,
     SHIELDED_NULLIFIER_SECRET_LENGTH,
     SolanaSignMessage,
     SolanaSignTransaction,
-    type ShieldedDerivationMessageVersion,
+    type ShieldedKeysVersion,
     type TSPPDecryptRequest,
     TSPPShieldedKeys,
     type TSPPShieldedKeysFeature,
@@ -49,12 +49,10 @@ function shieldedAddress(viewingPublicKey: Uint8Array): Uint8Array {
     return address;
 }
 
-function makePublicKeys(
-    derivationMessageVersion: ShieldedDerivationMessageVersion = DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION
-): GetShieldedPublicKeysOutput {
+function makePublicKeys(version: ShieldedKeysVersion = DEFAULT_SHIELDED_KEYS_VERSION): GetShieldedPublicKeysOutput {
     return {
         shieldedAddress: shieldedAddress(taggedKey(2)),
-        derivationMessageVersion,
+        version,
     };
 }
 
@@ -69,7 +67,6 @@ function decryptRequest(overrides: Partial<Record<keyof TSPPDecryptRequest, unkn
         txViewingPublicKey: taggedKey(4),
         salt: new Uint8Array(16),
         slotIndex: 0,
-        label: 'transfer',
         ...overrides,
     } as TSPPDecryptRequest;
 }
@@ -99,9 +96,8 @@ describe('StandardWalletAdapter shielded keys', () => {
             chains: ['solana:devnet'],
             features: [TSPPShieldedKeys, SolanaSignMessage, SolanaSignTransaction],
         };
-        getPublicKeys = jest.fn(
-            async ({ derivationMessageVersion }: { derivationMessageVersion?: ShieldedDerivationMessageVersion }) =>
-                derivationMessageVersion === 'v0' ? makePublicKeys('v0') : publicKeysV1
+        getPublicKeys = jest.fn(async ({ version }: { version?: ShieldedKeysVersion }) =>
+            version === 'v0' ? makePublicKeys('v0') : publicKeysV1
         );
         decryptUtxos = jest.fn(async ({ requests }: { requests: TSPPDecryptRequest[] }) => ({
             plaintexts: requests.map((request) => new Uint8Array(request.ciphertext.length).fill(6)),
@@ -200,33 +196,31 @@ describe('StandardWalletAdapter shielded keys', () => {
             expect(signMessage).not.toHaveBeenCalled();
         });
 
-        it('forwards explicit derivationMessageVersion v0 and v1', async () => {
-            const v0 = await adapter.getShieldedPublicKeys?.({ derivationMessageVersion: 'v0' });
-            expect(v0?.derivationMessageVersion).toBe('v0');
-            expect(getPublicKeys).toHaveBeenCalledWith({ account, derivationMessageVersion: 'v0' });
+        it('forwards explicit version v0 and v1', async () => {
+            const v0 = await adapter.getShieldedPublicKeys?.({ version: 'v0' });
+            expect(v0?.version).toBe('v0');
+            expect(getPublicKeys).toHaveBeenCalledWith({ account, version: 'v0' });
 
-            const v1 = await adapter.getShieldedPublicKeys?.({ derivationMessageVersion: 'v1' });
-            expect(v1?.derivationMessageVersion).toBe('v1');
-            expect(getPublicKeys).toHaveBeenCalledWith({ account, derivationMessageVersion: 'v1' });
+            const v1 = await adapter.getShieldedPublicKeys?.({ version: 'v1' });
+            expect(v1?.version).toBe('v1');
+            expect(getPublicKeys).toHaveBeenCalledWith({ account, version: 'v1' });
         });
 
-        it('rejects a silent derivationMessageVersion fallback from the wallet', async () => {
+        it('rejects a silent version fallback from the wallet', async () => {
             getPublicKeys.mockResolvedValue(makePublicKeys('v1'));
-            await expect(adapter.getShieldedPublicKeys?.({ derivationMessageVersion: 'v0' })).rejects.toThrow(
-                WalletShieldedKeysError
-            );
+            await expect(adapter.getShieldedPublicKeys?.({ version: 'v0' })).rejects.toThrow(WalletShieldedKeysError);
             expect(onError).toHaveBeenCalledTimes(1);
         });
 
         it.each([
             undefined,
             {},
-            { shieldedAddress: new Uint8Array(98), derivationMessageVersion: 'v1' },
-            { shieldedAddress: new Uint8Array(99).fill(1), derivationMessageVersion: 'v1' },
-            { shieldedAddress: Array.from(shieldedAddress(taggedKey(2))), derivationMessageVersion: 'v1' },
+            { shieldedAddress: new Uint8Array(98), version: 'v1' },
+            { shieldedAddress: new Uint8Array(99).fill(1), version: 'v1' },
+            { shieldedAddress: Array.from(shieldedAddress(taggedKey(2))), version: 'v1' },
             { shieldedAddress: shieldedAddress(taggedKey(2)) },
-            { shieldedAddress: shieldedAddress(taggedKey(2)), derivationMessageVersion: 'v0' },
-            { shieldedAddress: shieldedAddress(taggedKey(2)), derivationMessageVersion: 'v2' },
+            { shieldedAddress: shieldedAddress(taggedKey(2)), version: 'v0' },
+            { shieldedAddress: shieldedAddress(taggedKey(2)), version: 'v2' },
         ])('rejects malformed wallet output (%p)', async (output) => {
             getPublicKeys.mockResolvedValue(output);
             await expect(adapter.getShieldedPublicKeys?.()).rejects.toThrow(WalletShieldedKeysError);
@@ -236,7 +230,7 @@ describe('StandardWalletAdapter shielded keys', () => {
 
     describe('decryptShieldedUtxos()', () => {
         it('forwards the requests with the connected account and returns copies', async () => {
-            const requests = [decryptRequest(), decryptRequest({ label: 'ringDeposit' })];
+            const requests = [decryptRequest(), decryptRequest({ slotIndex: 1 })];
             const output = await adapter.decryptShieldedUtxos?.({ requests });
             expect(output).toEqual({
                 plaintexts: [new Uint8Array(13).fill(6), new Uint8Array(13).fill(6)],
@@ -246,10 +240,24 @@ describe('StandardWalletAdapter shielded keys', () => {
             expect(decryptUtxos).toHaveBeenCalledWith({ account, requests });
         });
 
-        it('forwards explicit derivationMessageVersion', async () => {
+        it('preserves undefined entries for failed per-item decrypts', async () => {
+            const requests = [decryptRequest(), decryptRequest({ slotIndex: 1 })];
+            decryptUtxos.mockResolvedValue({
+                plaintexts: [undefined, new Uint8Array(13).fill(6)],
+                nullifierSecret,
+            });
+            const output = await adapter.decryptShieldedUtxos?.({ requests });
+            expect(output).toEqual({
+                plaintexts: [undefined, new Uint8Array(13).fill(6)],
+                nullifierSecret,
+            });
+            expect(onError).not.toHaveBeenCalled();
+        });
+
+        it('forwards explicit version', async () => {
             const requests = [decryptRequest()];
-            await adapter.decryptShieldedUtxos?.({ requests, derivationMessageVersion: 'v0' });
-            expect(decryptUtxos).toHaveBeenCalledWith({ account, requests, derivationMessageVersion: 'v0' });
+            await adapter.decryptShieldedUtxos?.({ requests, version: 'v0' });
+            expect(decryptUtxos).toHaveBeenCalledWith({ account, requests, version: 'v0' });
         });
 
         it('forwards an empty batch so the wallet keeps control of the prompt', async () => {
@@ -287,8 +295,6 @@ describe('StandardWalletAdapter shielded keys', () => {
             ['negative slot', [decryptRequest({ slotIndex: -1 })]],
             ['fractional slot', [decryptRequest({ slotIndex: 1.5 })]],
             ['slot above u32', [decryptRequest({ slotIndex: 2 ** 32 })]],
-            ['unknown label', [decryptRequest({ label: 'merge' })]],
-            ['ring deposit with nonzero slot', [decryptRequest({ label: 'ringDeposit', slotIndex: 1 })]],
             ['one bad request in a batch', [decryptRequest(), decryptRequest({ salt: new Uint8Array(17) })]],
         ])('rejects malformed input before contacting the wallet (%s)', async (_name, requests) => {
             await expect(
@@ -307,6 +313,7 @@ describe('StandardWalletAdapter shielded keys', () => {
                 { plaintexts: [new Uint8Array(13), new Uint8Array(13)], nullifierSecret: makeNullifierSecret() },
             ],
             ['wrong plaintext length', { plaintexts: [new Uint8Array(12)], nullifierSecret: makeNullifierSecret() }],
+            ['null plaintext', { plaintexts: [null], nullifierSecret: makeNullifierSecret() }],
             ['plaintext not bytes', { plaintexts: [Array(13).fill(0)], nullifierSecret: makeNullifierSecret() }],
             ['missing nullifierSecret', { plaintexts: [new Uint8Array(13)] }],
             ['short nullifierSecret', { plaintexts: [new Uint8Array(13)], nullifierSecret: new Uint8Array(30) }],
@@ -329,15 +336,12 @@ describe('StandardWalletAdapter shielded keys', () => {
                     reads += 1;
                     return reads === 1 ? 0 : 5;
                 },
-                get label() {
-                    return reads <= 1 ? 'transfer' : 'ringDeposit';
-                },
             };
             await adapter.decryptShieldedUtxos?.({ requests: [request] as unknown as TSPPDecryptRequest[] });
             const forwarded = decryptUtxos.mock.calls[0]?.[0]?.requests?.[0];
             expect(forwarded).not.toBe(request);
             expect(forwarded.ciphertext).not.toBe(ciphertext);
-            expect(forwarded).toEqual({ ...decryptRequest({ ciphertext }), slotIndex: 0, label: 'transfer' });
+            expect(forwarded).toEqual({ ...decryptRequest({ ciphertext }), slotIndex: 0 });
             expect(Object.getOwnPropertyDescriptor(forwarded, 'slotIndex')?.get).toBeUndefined();
         });
 
@@ -367,14 +371,14 @@ describe('StandardWalletAdapter shielded keys', () => {
     });
 
     describe('grantShieldedView()', () => {
-        it('forwards durationSeconds and optional derivationMessageVersion', async () => {
+        it('forwards durationSeconds and optional version', async () => {
             await expect(adapter.grantShieldedView?.({ durationSeconds: 30 * 60 })).resolves.toEqual({ expiresAt });
             expect(grantView).toHaveBeenCalledWith({ account, durationSeconds: 30 * 60 });
 
-            await expect(
-                adapter.grantShieldedView?.({ durationSeconds: 60, derivationMessageVersion: 'v0' })
-            ).resolves.toEqual({ expiresAt });
-            expect(grantView).toHaveBeenCalledWith({ account, durationSeconds: 60, derivationMessageVersion: 'v0' });
+            await expect(adapter.grantShieldedView?.({ durationSeconds: 60, version: 'v0' })).resolves.toEqual({
+                expiresAt,
+            });
+            expect(grantView).toHaveBeenCalledWith({ account, durationSeconds: 60, version: 'v0' });
         });
 
         it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, '60', undefined])(
@@ -402,9 +406,7 @@ describe('StandardWalletAdapter shielded keys', () => {
         const calls = {
             getShieldedPublicKeys: (a: StandardWalletAdapter, version?: unknown) =>
                 a.getShieldedPublicKeys?.(
-                    version === undefined
-                        ? undefined
-                        : ({ derivationMessageVersion: version } as unknown as GetShieldedPublicKeysInput)
+                    version === undefined ? undefined : ({ version } as unknown as GetShieldedPublicKeysInput)
                 ),
             decryptShieldedUtxos: (a: StandardWalletAdapter, version?: unknown) =>
                 a.decryptShieldedUtxos?.(
@@ -412,7 +414,7 @@ describe('StandardWalletAdapter shielded keys', () => {
                         ? { requests: [decryptRequest()] }
                         : ({
                               requests: [decryptRequest()],
-                              derivationMessageVersion: version,
+                              version,
                           } as unknown as DecryptShieldedUtxosInput)
                 ),
             grantShieldedView: (a: StandardWalletAdapter, version?: unknown) =>
@@ -421,7 +423,7 @@ describe('StandardWalletAdapter shielded keys', () => {
                         ? { durationSeconds: 60 }
                         : ({
                               durationSeconds: 60,
-                              derivationMessageVersion: version,
+                              version,
                           } as unknown as GrantShieldedViewInput)
                 ),
         };
@@ -432,13 +434,10 @@ describe('StandardWalletAdapter shielded keys', () => {
         } as const;
         const cases = methods.map((method) => [method] as const);
 
-        it.each(cases)(
-            '%s rejects an unknown derivationMessageVersion before contacting the wallet',
-            async (method) => {
-                await expect(calls[method](adapter, 'v2')).rejects.toThrow(WalletConfigError);
-                expectNoWalletCalls();
-            }
-        );
+        it.each(cases)('%s rejects an unknown version before contacting the wallet', async (method) => {
+            await expect(calls[method](adapter, 'v2')).rejects.toThrow(WalletConfigError);
+            expectNoWalletCalls();
+        });
 
         it.each(cases)('%s checks connection state again on a saved callback', async (method) => {
             const saved = adapter[method]?.bind(adapter);
@@ -537,7 +536,7 @@ describe('SolanaWalletAdapterWallet shielded keys feature', () => {
         sendTransaction = jest.fn();
         signMessage = jest.fn();
         getShieldedPublicKeys?: (input?: GetShieldedPublicKeysInput) => Promise<GetShieldedPublicKeysOutput> = jest.fn(
-            async (input) => makePublicKeys(input?.derivationMessageVersion ?? 'v1')
+            async (input) => makePublicKeys(input?.version ?? 'v1')
         );
         decryptShieldedUtxos?: (input: DecryptShieldedUtxosInput) => Promise<DecryptShieldedUtxosOutput> = jest.fn(
             async ({ requests }) => ({
@@ -594,15 +593,15 @@ describe('SolanaWalletAdapterWallet shielded keys feature', () => {
         const account = getAccount();
         const requests = [decryptRequest()];
         await feature?.getPublicKeys({ account });
-        await feature?.getPublicKeys({ account, derivationMessageVersion: 'v0' });
+        await feature?.getPublicKeys({ account, version: 'v0' });
         await feature?.decryptUtxos({ account, requests });
-        await feature?.grantView({ account, durationSeconds: 60, derivationMessageVersion: 'v1' });
+        await feature?.grantView({ account, durationSeconds: 60, version: 'v1' });
         expect(legacy.getShieldedPublicKeys).toHaveBeenNthCalledWith(1);
-        expect(legacy.getShieldedPublicKeys).toHaveBeenNthCalledWith(2, { derivationMessageVersion: 'v0' });
+        expect(legacy.getShieldedPublicKeys).toHaveBeenNthCalledWith(2, { version: 'v0' });
         expect(legacy.decryptShieldedUtxos).toHaveBeenCalledWith({ requests });
         expect(legacy.grantShieldedView).toHaveBeenCalledWith({
             durationSeconds: 60,
-            derivationMessageVersion: 'v1',
+            version: 'v1',
         });
         expect((legacy.decryptShieldedUtxos as jest.Mock).mock.contexts[0]).toBe(legacy);
     });
@@ -622,12 +621,12 @@ describe('SolanaWalletAdapterWallet shielded keys feature', () => {
         expect(legacy.getShieldedPublicKeys).not.toHaveBeenCalled();
     });
 
-    it('rejects an unsupported derivationMessageVersion before calling the legacy adapter', async () => {
+    it('rejects an unsupported version before calling the legacy adapter', async () => {
         await expect(
             wallet.features[TSPPShieldedKeys]?.grantView({
                 account: getAccount(),
                 durationSeconds: 60,
-                derivationMessageVersion: 'v2',
+                version: 'v2',
             } as unknown as Parameters<TSPPShieldedKeysFeature[typeof TSPPShieldedKeys]['grantView']>[0])
         ).rejects.toThrow(WalletConfigError);
         expect(legacy.grantShieldedView).not.toHaveBeenCalled();

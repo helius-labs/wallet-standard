@@ -1,7 +1,7 @@
 import {
-    DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION,
+    DEFAULT_SHIELDED_KEYS_VERSION,
     SHIELDED_VIEW_GRANT_MAX_SECONDS,
-    type ShieldedDerivationMessageVersion,
+    type ShieldedKeysVersion,
 } from '@solana/wallet-standard-features';
 import { copyBytes } from './util.js';
 
@@ -21,17 +21,21 @@ const TSPP_APPLICATION_DOMAIN = new Uint8Array([
  * Build the serialized Solana off-chain key derivation message for `tspp-v1`:
  * - `'v1'` (default, 64 bytes, Anza sRFC 38): `prefix(16) || 0x01 || 0x01 || signer(32) || "TSPP/derive/v1"`
  * - `'v0'` (legacy, 99 bytes): `prefix(16) || 0x00 || sha256("TSPP/derive/v1")(32) || 0x00 || 0x01 || signer(32) || 0x0e00 || "TSPP/derive/v1"`
+ *
+ * Constructed as raw bytes (not a single UTF-8 string) because the leading `0xff` and the
+ * 32-byte `signer` public key are binary fields in the Anza sRFC 38 wire envelope; UTF-8
+ * encoding them would change the signed bytes and break key derivation compatibility.
  */
 export function buildKeyDerivationMessage(
     signerPublicKey: Uint8Array,
-    derivationMessageVersion: ShieldedDerivationMessageVersion = DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION
+    version: ShieldedKeysVersion = DEFAULT_SHIELDED_KEYS_VERSION
 ): Uint8Array {
     const signer = copyBytes(signerPublicKey);
     if (!signer || signer.length !== 32) {
         throw new RangeError('Signer public key must be 32 bytes');
     }
-    const version = assertDerivationMessageVersion(derivationMessageVersion);
-    if (version === 'v1') {
+    const checkedVersion = assertShieldedKeysVersion(version);
+    if (checkedVersion === 'v1') {
         return concatBytes(
             OFFCHAIN_MESSAGE_PREFIX,
             new Uint8Array([0x01, 0x01]), // off-chain message v1, 1 signer
@@ -56,15 +60,15 @@ export interface ShieldedViewGrantScope {
     readonly origin: string;
     /** Connected account address. */
     readonly account: string;
-    /** Off-chain derivation message format covered by this grant. Defaults to `'v1'`. */
-    readonly derivationMessageVersion?: ShieldedDerivationMessageVersion;
+    /** Shielded key version covered by this grant. Defaults to `'v1'`. */
+    readonly version?: ShieldedKeysVersion;
 }
 
 /** Permission for one origin to decrypt for one account until `expiresAt`. Holds no key material. */
 export interface ShieldedViewGrant {
     readonly origin: string;
     readonly account: string;
-    readonly derivationMessageVersion: ShieldedDerivationMessageVersion;
+    readonly version: ShieldedKeysVersion;
     /** Unix milliseconds on the wallet clock. */
     readonly expiresAt: number;
 }
@@ -84,11 +88,9 @@ export interface ShieldedViewGrantRequest extends ShieldedViewGrantScope {
 export class ShieldedViewGrantStore {
     #grants = new Map<string, ShieldedViewGrant>();
 
-    /** Live grant for this origin, account, and derivation message version, or `null` when missing or expired. */
+    /** Live grant for this origin, account, and key version, or `null` when missing or expired. */
     get(scope: ShieldedViewGrantScope & { readonly now: number }): ShieldedViewGrant | null {
-        const version = assertDerivationMessageVersion(
-            scope.derivationMessageVersion ?? DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION
-        );
+        const version = assertShieldedKeysVersion(scope.version ?? DEFAULT_SHIELDED_KEYS_VERSION);
         const key = grantKey(scope.origin, scope.account, version);
         const grant = this.#grants.get(key);
         if (!grant) return null;
@@ -104,13 +106,11 @@ export class ShieldedViewGrantStore {
      * Call this only after the user approves, or when {@link ShieldedViewGrantStore.get} already returned a grant.
      */
     grant(request: ShieldedViewGrantRequest): ShieldedViewGrant {
-        const version = assertDerivationMessageVersion(
-            request.derivationMessageVersion ?? DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION
-        );
+        const version = assertShieldedKeysVersion(request.version ?? DEFAULT_SHIELDED_KEYS_VERSION);
         const existing = this.get({
             origin: request.origin,
             account: request.account,
-            derivationMessageVersion: version,
+            version,
             now: request.now,
         });
         if (existing) return existing;
@@ -127,7 +127,7 @@ export class ShieldedViewGrantStore {
         const grant: ShieldedViewGrant = {
             origin: request.origin,
             account: request.account,
-            derivationMessageVersion: version,
+            version,
             expiresAt: request.now + seconds * 1000,
         };
         this.#grants.set(grantKey(request.origin, request.account, version), grant);
@@ -135,13 +135,11 @@ export class ShieldedViewGrantStore {
     }
 
     revoke(scope: ShieldedViewGrantScope): void {
-        const version = assertDerivationMessageVersion(
-            scope.derivationMessageVersion ?? DEFAULT_SHIELDED_DERIVATION_MESSAGE_VERSION
-        );
+        const version = assertShieldedKeysVersion(scope.version ?? DEFAULT_SHIELDED_KEYS_VERSION);
         this.#grants.delete(grantKey(scope.origin, scope.account, version));
     }
 
-    /** Drop every grant for an account, across origins and derivation message versions. */
+    /** Drop every grant for an account, across origins and key versions. */
     revokeAccount(account: string): void {
         for (const [key, grant] of this.#grants) {
             if (grant.account === account) this.#grants.delete(key);
@@ -163,15 +161,13 @@ function concatBytes(...chunks: readonly Uint8Array[]): Uint8Array {
     return out;
 }
 
-function grantKey(origin: string, account: string, derivationMessageVersion: ShieldedDerivationMessageVersion): string {
-    return JSON.stringify([derivationMessageVersion, origin, account]);
+function grantKey(origin: string, account: string, version: ShieldedKeysVersion): string {
+    return JSON.stringify([version, origin, account]);
 }
 
-function assertDerivationMessageVersion(
-    derivationMessageVersion: ShieldedDerivationMessageVersion
-): ShieldedDerivationMessageVersion {
-    if (derivationMessageVersion !== 'v0' && derivationMessageVersion !== 'v1') {
-        throw new RangeError('Shielded derivation message version must be "v0" or "v1"');
+function assertShieldedKeysVersion(version: ShieldedKeysVersion): ShieldedKeysVersion {
+    if (version !== 'v0' && version !== 'v1') {
+        throw new RangeError('Shielded keys version must be "v0" or "v1"');
     }
-    return derivationMessageVersion;
+    return version;
 }

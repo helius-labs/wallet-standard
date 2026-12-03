@@ -2,7 +2,7 @@ import * as WalletAdapterBase from '@solana/wallet-adapter-base';
 import {
     SHIELDED_NULLIFIER_SECRET_LENGTH,
     TSPPShieldedKeys,
-    type ShieldedDerivationMessageVersion,
+    type ShieldedKeysVersion,
     type TSPPDecryptRequest,
     type TSPPDecryptUtxosInput,
     type TSPPDecryptUtxosOutput,
@@ -88,11 +88,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Validate an optional derivation message version, rejecting unknown values. */
-export function parseDerivationMessageVersion(version: unknown): ShieldedDerivationMessageVersion | undefined {
+/** Validate an optional shielded keys version, rejecting unknown values. */
+export function parseShieldedKeysVersion(version: unknown): ShieldedKeysVersion | undefined {
     if (version === undefined) return undefined;
     if (version === 'v0' || version === 'v1') return version;
-    throw new WalletConfigError('Shielded derivation message version must be "v0" or "v1"');
+    throw new WalletConfigError('Shielded keys version must be "v0" or "v1"');
 }
 
 /** Validate a view grant duration in seconds. Wallets clamp values above the 30-minute maximum. */
@@ -116,63 +116,53 @@ export function parseDecryptRequests(requests: unknown): TSPPDecryptRequest[] {
         const txViewingPublicKey = copyTaggedPublicKey(request.txViewingPublicKey);
         const salt = copyBytes(request.salt, SALT_LENGTH);
         const slotIndex = request.slotIndex;
-        const label = request.label;
-        if (
-            !ciphertext ||
-            !viewingPublicKey ||
-            !txViewingPublicKey ||
-            !salt ||
-            !isU32(slotIndex) ||
-            (label !== 'transfer' && label !== 'ringDeposit') ||
-            (label === 'ringDeposit' && slotIndex !== 0)
-        ) {
+        if (!ciphertext || !viewingPublicKey || !txViewingPublicKey || !salt || !isU32(slotIndex)) {
             throw new WalletConfigError('Malformed decrypt request');
         }
-        return { ciphertext, viewingPublicKey, txViewingPublicKey, salt, slotIndex, label };
+        return { ciphertext, viewingPublicKey, txViewingPublicKey, salt, slotIndex };
     });
 }
 
 /**
  * Validate the wallet's public keys and return a copy. Rejects missing/mismatched
- * `derivationMessageVersion` so a wallet cannot silently fall back.
+ * `version` so a wallet cannot silently fall back.
  */
-export function checkPublicKeysOutput(
-    expectedVersion: ShieldedDerivationMessageVersion,
-    output: unknown
-): TSPPGetPublicKeysOutput {
+export function checkPublicKeysOutput(expectedVersion: ShieldedKeysVersion, output: unknown): TSPPGetPublicKeysOutput {
     const o = isRecord(output) ? output : null;
     const shieldedAddress = copyBytes(o?.shieldedAddress, SHIELDED_ADDRESS_LENGTH);
     const viewingKeyOffset = SHIELDED_ADDRESS_LENGTH - TAGGED_X25519_PUBLIC_KEY_LENGTH;
     if (
         !shieldedAddress ||
         shieldedAddress[viewingKeyOffset] !== X25519_PUBLIC_KEY_TAG ||
-        o?.derivationMessageVersion !== expectedVersion
+        o?.version !== expectedVersion
     ) {
         throw new WalletShieldedKeysError('Wallet returned invalid shielded public keys');
     }
-    return { shieldedAddress, derivationMessageVersion: expectedVersion };
+    return { shieldedAddress, version: expectedVersion };
 }
 
-/** Validate the wallet's decrypted UTXOs and 31-byte nullifier secret and return copies. */
+/**
+ * Validate the wallet's decrypted UTXOs and 31-byte nullifier secret and return copies.
+ * Failed per-item decrypts are preserved as `undefined`.
+ */
 export function checkDecryptUtxosOutput(
     requests: readonly TSPPDecryptRequest[],
     output: unknown
 ): TSPPDecryptUtxosOutput {
     const o = isRecord(output) ? output : null;
-    const plaintexts = o?.plaintexts;
-    const copies =
-        Array.isArray(plaintexts) && plaintexts.length === requests.length
-            ? requests.map((request, i) => copyBytes((plaintexts as unknown[])[i], request.ciphertext.length))
-            : [];
+    const rawPlaintexts = o?.plaintexts;
     const nullifierSecret = copyBytes(o?.nullifierSecret, SHIELDED_NULLIFIER_SECRET_LENGTH);
-    if (
-        !nullifierSecret ||
-        copies.length !== requests.length ||
-        !copies.every((copy): copy is Uint8Array => copy !== undefined)
-    ) {
+    if (!nullifierSecret || !Array.isArray(rawPlaintexts) || rawPlaintexts.length !== requests.length) {
         throw new WalletShieldedKeysError('Wallet returned invalid decrypted UTXOs');
     }
-    return { plaintexts: copies, nullifierSecret };
+    const plaintexts = requests.map((request, i) => {
+        const item = (rawPlaintexts as unknown[])[i];
+        if (item === undefined) return undefined;
+        const copy = copyBytes(item, request.ciphertext.length);
+        if (!copy) throw new WalletShieldedKeysError('Wallet returned invalid decrypted UTXOs');
+        return copy;
+    });
+    return { plaintexts, nullifierSecret };
 }
 
 /** Validate the wallet's view grant output and return a copy. */

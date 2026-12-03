@@ -54,7 +54,7 @@ import {
     type DecryptShieldedUtxosMethod,
     type GetShieldedPublicKeysMethod,
     type GrantShieldedViewMethod,
-    parseDerivationMessageVersion,
+    parseShieldedKeysVersion,
 } from './shieldedKeys.js';
 
 interface ShieldedKeysMethods {
@@ -455,26 +455,26 @@ export class SolanaWalletAdapterWallet implements Wallet {
         return methods;
     }
 
-    #getPublicKeys: TSPPGetPublicKeysMethod = async ({ account, derivationMessageVersion }) => {
+    #getPublicKeys: TSPPGetPublicKeysMethod = async ({ account, version }) => {
         const methods = this.#shieldedKeysMethods(account);
-        const version = parseDerivationMessageVersion(derivationMessageVersion);
-        return await (version
-            ? methods.getShieldedPublicKeys({ derivationMessageVersion: version })
+        const parsedVersion = parseShieldedKeysVersion(version);
+        return await (parsedVersion
+            ? methods.getShieldedPublicKeys({ version: parsedVersion })
             : methods.getShieldedPublicKeys());
     };
 
-    #decryptUtxos: TSPPDecryptUtxosMethod = async ({ account, requests, derivationMessageVersion }) => {
+    #decryptUtxos: TSPPDecryptUtxosMethod = async ({ account, requests, version }) => {
         const methods = this.#shieldedKeysMethods(account);
-        const version = parseDerivationMessageVersion(derivationMessageVersion);
-        return await methods.decryptShieldedUtxos({ requests, ...(version && { derivationMessageVersion: version }) });
+        const parsedVersion = parseShieldedKeysVersion(version);
+        return await methods.decryptShieldedUtxos({ requests, ...(parsedVersion && { version: parsedVersion }) });
     };
 
-    #grantView: TSPPGrantViewMethod = async ({ account, durationSeconds, derivationMessageVersion }) => {
+    #grantView: TSPPGrantViewMethod = async ({ account, durationSeconds, version }) => {
         const methods = this.#shieldedKeysMethods(account);
-        const version = parseDerivationMessageVersion(derivationMessageVersion);
+        const parsedVersion = parseShieldedKeysVersion(version);
         return await methods.grantShieldedView({
             durationSeconds,
-            ...(version && { derivationMessageVersion: version }),
+            ...(parsedVersion && { version: parsedVersion }),
         });
     };
 
