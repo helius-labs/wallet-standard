@@ -13,6 +13,15 @@ const TSPP_APPLICATION_DOMAIN = new Uint8Array([
     0x41, 0x15, 0x38, 0x6b, 0x14, 0xa7, 0x8e, 0x8b, 0x2e, 0xf0, 0x9d, 0x86, 0x4c,
 ]);
 
+// Static envelope headers/footers: v1 = prefix || 0x01 || 0x01; v0 = prefix || 0x00 || domain || 0x00 || 0x01
+const V1_HEADER = new Uint8Array([...OFFCHAIN_MESSAGE_PREFIX, 0x01, 0x01]);
+const V0_HEADER = new Uint8Array([...OFFCHAIN_MESSAGE_PREFIX, 0x00, ...TSPP_APPLICATION_DOMAIN, 0x00, 0x01]);
+const V0_PAYLOAD = new Uint8Array([
+    TSPP_DERIVATION_PAYLOAD.length & 0xff,
+    (TSPP_DERIVATION_PAYLOAD.length >> 8) & 0xff,
+    ...TSPP_DERIVATION_PAYLOAD,
+]);
+
 /**
  * Build the serialized Solana off-chain key derivation message for `tspp-v1`:
  * - `'v1'` (default, 64 bytes, Anza sRFC 38): `prefix(16) || 0x01 || 0x01 || signer(32) || "TSPP/derive/v1"`
@@ -33,31 +42,7 @@ export function buildKeyDerivationMessage(
     if (version !== 'v0' && version !== 'v1') {
         throw new RangeError('Shielded keys version must be "v0" or "v1"');
     }
-    if (version === 'v1') {
-        return concatBytes(
-            OFFCHAIN_MESSAGE_PREFIX,
-            new Uint8Array([0x01, 0x01]), // off-chain message v1, 1 signer
-            signer,
-            TSPP_DERIVATION_PAYLOAD
-        );
-    }
-    return concatBytes(
-        OFFCHAIN_MESSAGE_PREFIX,
-        new Uint8Array([0x00]), // off-chain message v0
-        TSPP_APPLICATION_DOMAIN,
-        new Uint8Array([0x00, 0x01]), // restricted ASCII format, 1 signer
-        signer,
-        new Uint8Array([TSPP_DERIVATION_PAYLOAD.length & 0xff, (TSPP_DERIVATION_PAYLOAD.length >> 8) & 0xff]),
-        TSPP_DERIVATION_PAYLOAD
-    );
-}
-
-function concatBytes(...chunks: readonly Uint8Array[]): Uint8Array {
-    const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-        out.set(chunk, offset);
-        offset += chunk.length;
-    }
-    return out;
+    return version === 'v1'
+        ? new Uint8Array([...V1_HEADER, ...signer, ...TSPP_DERIVATION_PAYLOAD])
+        : new Uint8Array([...V0_HEADER, ...signer, ...V0_PAYLOAD]);
 }
