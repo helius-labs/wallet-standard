@@ -1,11 +1,4 @@
-import {
-    type Adapter,
-    isVersionedTransaction,
-    WalletAccountError,
-    WalletConfigError,
-    WalletNotConnectedError,
-    WalletReadyState,
-} from '@solana/wallet-adapter-base';
+import { type Adapter, isVersionedTransaction, WalletReadyState } from '@solana/wallet-adapter-base';
 import { isSolanaChain, type SolanaChain } from '@solana/wallet-standard-chains';
 import {
     SolanaSignAndSendTransaction,
@@ -25,16 +18,11 @@ import {
     type SolanaSignTransactionMethod,
     type SolanaSignTransactionOutput,
     type SolanaTransactionVersion,
-    type TSPPDecryptUtxosMethod,
-    type TSPPGetPublicKeysMethod,
-    type TSPPGrantViewMethod,
-    TSPPShieldedKeys,
-    type TSPPShieldedKeysFeature,
 } from '@solana/wallet-standard-features';
 import { getEndpointForChain } from '@solana/wallet-standard-util';
 import { Connection, Transaction, VersionedTransaction } from '@solana/web3.js';
 import { getWallets } from '@wallet-standard/app';
-import type { Wallet, WalletAccount, WalletIcon } from '@wallet-standard/base';
+import type { Wallet, WalletIcon } from '@wallet-standard/base';
 import {
     StandardConnect,
     type StandardConnectFeature,
@@ -50,38 +38,6 @@ import {
 } from '@wallet-standard/features';
 import { arraysEqual, bytesEqual, ReadonlyWalletAccount } from '@wallet-standard/wallet';
 import bs58 from 'bs58';
-import {
-    type DecryptShieldedUtxosMethod,
-    type GetShieldedPublicKeysMethod,
-    type GrantShieldedViewMethod,
-    parseShieldedKeysVersion,
-} from './shieldedKeys.js';
-
-interface ShieldedKeysMethods {
-    getShieldedPublicKeys: GetShieldedPublicKeysMethod;
-    decryptShieldedUtxos: DecryptShieldedUtxosMethod;
-    grantShieldedView: GrantShieldedViewMethod;
-}
-
-function hasShieldedKeysMethods(adapter: Adapter): boolean {
-    const a = adapter as Partial<Record<keyof ShieldedKeysMethods, unknown>>;
-    return (
-        typeof a.getShieldedPublicKeys === 'function' &&
-        typeof a.decryptShieldedUtxos === 'function' &&
-        typeof a.grantShieldedView === 'function'
-    );
-}
-
-/** Return the adapter's shielded keys methods, bound to the adapter, if it has all of them. */
-function getShieldedKeysMethods(adapter: Adapter): ShieldedKeysMethods | undefined {
-    if (!hasShieldedKeysMethods(adapter)) return undefined;
-    const a = adapter as Adapter & ShieldedKeysMethods;
-    return {
-        getShieldedPublicKeys: a.getShieldedPublicKeys.bind(adapter),
-        decryptShieldedUtxos: a.decryptShieldedUtxos.bind(adapter),
-        grantShieldedView: a.grantShieldedView.bind(adapter),
-    };
-}
 
 /** TODO: docs */
 export class SolanaWalletAdapterWalletAccount extends ReadonlyWalletAccount {
@@ -102,8 +58,7 @@ export class SolanaWalletAdapterWalletAccount extends ReadonlyWalletAccount {
         const features: (keyof (SolanaSignAndSendTransactionFeature &
             SolanaSignTransactionFeature &
             SolanaSignMessageFeature &
-            SolanaSignInFeature &
-            TSPPShieldedKeysFeature))[] = [SolanaSignAndSendTransaction];
+            SolanaSignInFeature))[] = [SolanaSignAndSendTransaction];
         if ('signTransaction' in adapter) {
             features.push(SolanaSignTransaction);
         }
@@ -112,9 +67,6 @@ export class SolanaWalletAdapterWalletAccount extends ReadonlyWalletAccount {
         }
         if ('signIn' in adapter) {
             features.push(SolanaSignIn);
-        }
-        if (hasShieldedKeysMethods(adapter)) {
-            features.push(TSPPShieldedKeys);
         }
 
         super({ address, publicKey, chains, features });
@@ -157,9 +109,7 @@ export class SolanaWalletAdapterWallet implements Wallet {
         StandardDisconnectFeature &
         StandardEventsFeature &
         SolanaSignAndSendTransactionFeature &
-        Partial<
-            SolanaSignTransactionFeature & SolanaSignMessageFeature & SolanaSignInFeature & TSPPShieldedKeysFeature
-        > {
+        Partial<SolanaSignTransactionFeature & SolanaSignMessageFeature & SolanaSignInFeature> {
         const features: StandardConnectFeature &
             StandardDisconnectFeature &
             StandardEventsFeature &
@@ -214,19 +164,7 @@ export class SolanaWalletAdapterWallet implements Wallet {
             };
         }
 
-        let shieldedKeysFeature: TSPPShieldedKeysFeature | undefined;
-        if (hasShieldedKeysMethods(this.#adapter)) {
-            shieldedKeysFeature = {
-                [TSPPShieldedKeys]: {
-                    version: '1.0.0',
-                    getPublicKeys: this.#getPublicKeys,
-                    decryptUtxos: this.#decryptUtxos,
-                    grantView: this.#grantView,
-                },
-            };
-        }
-
-        return { ...features, ...signTransactionFeature, ...signMessageFeature, ...shieldedKeysFeature };
+        return { ...features, ...signTransactionFeature, ...signMessageFeature };
     }
 
     get accounts() {
@@ -445,37 +383,6 @@ export class SolanaWalletAdapterWallet implements Wallet {
         }
 
         return outputs;
-    };
-
-    #shieldedKeysMethods(account: WalletAccount): ShieldedKeysMethods {
-        const methods = getShieldedKeysMethods(this.#adapter);
-        if (!methods) throw new WalletConfigError('shielded keys not implemented by adapter');
-        if (!this.#account || !this.#adapter.connected) throw new WalletNotConnectedError();
-        if (account !== this.#account) throw new WalletAccountError();
-        return methods;
-    }
-
-    #getPublicKeys: TSPPGetPublicKeysMethod = async ({ account, version }) => {
-        const methods = this.#shieldedKeysMethods(account);
-        const parsedVersion = parseShieldedKeysVersion(version);
-        return await (parsedVersion
-            ? methods.getShieldedPublicKeys({ version: parsedVersion })
-            : methods.getShieldedPublicKeys());
-    };
-
-    #decryptUtxos: TSPPDecryptUtxosMethod = async ({ account, requests, version }) => {
-        const methods = this.#shieldedKeysMethods(account);
-        const parsedVersion = parseShieldedKeysVersion(version);
-        return await methods.decryptShieldedUtxos({ requests, ...(parsedVersion && { version: parsedVersion }) });
-    };
-
-    #grantView: TSPPGrantViewMethod = async ({ account, durationSeconds, version }) => {
-        const methods = this.#shieldedKeysMethods(account);
-        const parsedVersion = parseShieldedKeysVersion(version);
-        return await methods.grantShieldedView({
-            durationSeconds,
-            ...(parsedVersion && { version: parsedVersion }),
-        });
     };
 
     #signIn: SolanaSignInMethod = async (...inputs) => {

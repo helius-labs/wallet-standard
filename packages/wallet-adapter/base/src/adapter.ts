@@ -31,6 +31,9 @@ import {
     SolanaSignMessage,
     SolanaSignTransaction,
     type SolanaSignTransactionFeature,
+    type TSPPDecryptUtxosOutput,
+    type TSPPGetPublicKeysOutput,
+    type TSPPGrantViewOutput,
     TSPPShieldedKeys,
     type TSPPShieldedKeysFeature,
 } from '@solana/wallet-standard-features';
@@ -52,15 +55,9 @@ import {
     checkGrantViewOutput,
     checkPublicKeysOutput,
     type DecryptShieldedUtxosInput,
-    type DecryptShieldedUtxosMethod,
-    type DecryptShieldedUtxosOutput,
     type GetShieldedPublicKeysInput,
-    type GetShieldedPublicKeysMethod,
-    type GetShieldedPublicKeysOutput,
     getShieldedKeysFeature,
     type GrantShieldedViewInput,
-    type GrantShieldedViewMethod,
-    type GrantShieldedViewOutput,
     isRecord,
     parseDecryptRequests,
     parseGrantViewDuration,
@@ -489,8 +486,8 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         }
     }
 
-    getShieldedPublicKeys: GetShieldedPublicKeysMethod | undefined;
-    async #getShieldedPublicKeys(input?: GetShieldedPublicKeysInput): Promise<GetShieldedPublicKeysOutput> {
+    getShieldedPublicKeys: ((input?: GetShieldedPublicKeysInput) => Promise<TSPPGetPublicKeysOutput>) | undefined;
+    async #getShieldedPublicKeys(input?: GetShieldedPublicKeysInput): Promise<TSPPGetPublicKeysOutput> {
         return await this.#callShieldedKeys(
             () => {
                 if (input !== undefined && !isRecord(input)) {
@@ -503,8 +500,8 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         );
     }
 
-    decryptShieldedUtxos: DecryptShieldedUtxosMethod | undefined;
-    async #decryptShieldedUtxos(input: DecryptShieldedUtxosInput): Promise<DecryptShieldedUtxosOutput> {
+    decryptShieldedUtxos: ((input: DecryptShieldedUtxosInput) => Promise<TSPPDecryptUtxosOutput>) | undefined;
+    async #decryptShieldedUtxos(input: DecryptShieldedUtxosInput): Promise<TSPPDecryptUtxosOutput> {
         return await this.#callShieldedKeys(
             () => {
                 if (!isRecord(input)) throw new WalletConfigError('Malformed decryptUtxos input');
@@ -523,8 +520,8 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         );
     }
 
-    grantShieldedView: GrantShieldedViewMethod | undefined;
-    async #grantShieldedView(input: GrantShieldedViewInput): Promise<GrantShieldedViewOutput> {
+    grantShieldedView: ((input: GrantShieldedViewInput) => Promise<TSPPGrantViewOutput>) | undefined;
+    async #grantShieldedView(input: GrantShieldedViewInput): Promise<TSPPGrantViewOutput> {
         return await this.#callShieldedKeys(
             () => {
                 if (!isRecord(input)) throw new WalletConfigError('Malformed grantView input');

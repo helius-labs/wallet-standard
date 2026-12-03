@@ -16,16 +16,8 @@ import {
 const { WalletConfigError, WalletError } = WalletAdapterBase;
 
 export type GetShieldedPublicKeysInput = Omit<TSPPGetPublicKeysInput, 'account'>;
-export type GetShieldedPublicKeysOutput = TSPPGetPublicKeysOutput;
-export type GetShieldedPublicKeysMethod = (input?: GetShieldedPublicKeysInput) => Promise<GetShieldedPublicKeysOutput>;
-
 export type DecryptShieldedUtxosInput = Omit<TSPPDecryptUtxosInput, 'account'>;
-export type DecryptShieldedUtxosOutput = TSPPDecryptUtxosOutput;
-export type DecryptShieldedUtxosMethod = (input: DecryptShieldedUtxosInput) => Promise<DecryptShieldedUtxosOutput>;
-
 export type GrantShieldedViewInput = Omit<TSPPGrantViewInput, 'account'>;
-export type GrantShieldedViewOutput = TSPPGrantViewOutput;
-export type GrantShieldedViewMethod = (input: GrantShieldedViewInput) => Promise<GrantShieldedViewOutput>;
 
 type WalletErrorConstructor = new (message?: string, error?: unknown) => WalletAdapterBase.WalletError;
 

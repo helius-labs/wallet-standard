@@ -1,12 +1,9 @@
 import {
-    BaseWalletAdapter,
     type WalletAdapterCompatibleStandardWallet,
     WalletAccountError,
     WalletConfigError,
     WalletError,
-    type WalletName,
     WalletNotConnectedError,
-    WalletReadyState,
 } from '@solana/wallet-adapter-base';
 import {
     DEFAULT_SHIELDED_KEYS_VERSION,
@@ -15,6 +12,7 @@ import {
     SolanaSignTransaction,
     type ShieldedKeysVersion,
     type TSPPDecryptRequest,
+    type TSPPGetPublicKeysOutput,
     TSPPShieldedKeys,
     type TSPPShieldedKeysFeature,
 } from '@solana/wallet-standard-features';
@@ -25,14 +23,10 @@ import { StandardConnect, StandardEvents, type StandardEventsListeners } from '@
 import { StandardWalletAdapter } from '../adapter.js';
 import {
     type DecryptShieldedUtxosInput,
-    type DecryptShieldedUtxosOutput,
     type GetShieldedPublicKeysInput,
-    type GetShieldedPublicKeysOutput,
     type GrantShieldedViewInput,
-    type GrantShieldedViewOutput,
     WalletShieldedKeysError,
 } from '../shieldedKeys.js';
-import { SolanaWalletAdapterWallet } from '../wallet.js';
 
 const publicKey = new PublicKey('Foo11111111111111111111111111111111111111111');
 const expiresAt = 1_700_000_060_000;
@@ -49,7 +43,7 @@ function shieldedAddress(viewingPublicKey: Uint8Array): Uint8Array {
     return address;
 }
 
-function makePublicKeys(version: ShieldedKeysVersion = DEFAULT_SHIELDED_KEYS_VERSION): GetShieldedPublicKeysOutput {
+function makePublicKeys(version: ShieldedKeysVersion = DEFAULT_SHIELDED_KEYS_VERSION): TSPPGetPublicKeysOutput {
     return {
         shieldedAddress: shieldedAddress(taggedKey(2)),
         version,
@@ -82,7 +76,7 @@ describe('StandardWalletAdapter shielded keys', () => {
     let onError: jest.Mock;
     let feature: TSPPShieldedKeysFeature[typeof TSPPShieldedKeys];
     let change: StandardEventsListeners['change'];
-    let publicKeysV1: GetShieldedPublicKeysOutput;
+    let publicKeysV1: TSPPGetPublicKeysOutput;
     let nullifierSecret: Uint8Array;
 
     const methods = ['getShieldedPublicKeys', 'decryptShieldedUtxos', 'grantShieldedView'] as const;
@@ -518,143 +512,5 @@ describe('StandardWalletAdapter shielded keys', () => {
             expect(error.error).toBeUndefined();
             await expect(result).rejects.toBe(error);
         });
-    });
-});
-
-describe('SolanaWalletAdapterWallet shielded keys feature', () => {
-    const publicKeysV1 = makePublicKeys('v1');
-    const nullifierSecret = makeNullifierSecret(9);
-
-    class LegacyAdapter extends BaseWalletAdapter {
-        name = 'Legacy wallet' as WalletName;
-        url = 'https://example.com';
-        icon = 'data:image/png;base64,';
-        readyState = WalletReadyState.Installed;
-        publicKey: PublicKey | null = publicKey;
-        connecting = false;
-        supportedTransactionVersions = null;
-        sendTransaction = jest.fn();
-        signMessage = jest.fn();
-        getShieldedPublicKeys?: (input?: GetShieldedPublicKeysInput) => Promise<GetShieldedPublicKeysOutput> = jest.fn(
-            async (input) => makePublicKeys(input?.version ?? 'v1')
-        );
-        decryptShieldedUtxos?: (input: DecryptShieldedUtxosInput) => Promise<DecryptShieldedUtxosOutput> = jest.fn(
-            async ({ requests }) => ({
-                plaintexts: requests.map((r) => new Uint8Array(r.ciphertext.length).fill(9)),
-                nullifierSecret,
-            })
-        );
-        grantShieldedView?: (input: GrantShieldedViewInput) => Promise<GrantShieldedViewOutput> = jest.fn(async () => ({
-            expiresAt,
-        }));
-
-        async connect(): Promise<void> {
-            this.publicKey = publicKey;
-            this.emit('connect', publicKey);
-        }
-
-        async disconnect(): Promise<void> {
-            this.publicKey = null;
-            this.emit('disconnect');
-        }
-    }
-
-    let legacy: LegacyAdapter;
-    let wallet: SolanaWalletAdapterWallet;
-
-    beforeEach(() => {
-        legacy = new LegacyAdapter();
-        wallet = new SolanaWalletAdapterWallet(legacy, 'solana:devnet');
-    });
-
-    afterEach(() => wallet.destroy());
-
-    function getAccount() {
-        const account = wallet.accounts[0];
-        if (!account) throw new Error('Missing test account');
-        return account;
-    }
-
-    it('advertises the feature on both the wallet and account', () => {
-        expect(wallet.features[TSPPShieldedKeys]?.version).toBe('1.0.0');
-        expect(getAccount().features).toContain(TSPPShieldedKeys);
-    });
-
-    it('does not advertise the feature if the adapter lacks any method', () => {
-        delete legacy.grantShieldedView;
-        const unsupported = new SolanaWalletAdapterWallet(legacy, 'solana:devnet');
-        expect(unsupported.features[TSPPShieldedKeys]).toBeUndefined();
-        expect(unsupported.accounts[0]?.features).not.toContain(TSPPShieldedKeys);
-        unsupported.destroy();
-    });
-
-    it('calls the legacy methods with the adapter as this and without the account', async () => {
-        const feature = wallet.features[TSPPShieldedKeys];
-        const account = getAccount();
-        const requests = [decryptRequest()];
-        await feature?.getPublicKeys({ account });
-        await feature?.getPublicKeys({ account, version: 'v0' });
-        await feature?.decryptUtxos({ account, requests });
-        await feature?.grantView({ account, durationSeconds: 60, version: 'v1' });
-        expect(legacy.getShieldedPublicKeys).toHaveBeenNthCalledWith(1);
-        expect(legacy.getShieldedPublicKeys).toHaveBeenNthCalledWith(2, { version: 'v0' });
-        expect(legacy.decryptShieldedUtxos).toHaveBeenCalledWith({ requests });
-        expect(legacy.grantShieldedView).toHaveBeenCalledWith({
-            durationSeconds: 60,
-            version: 'v1',
-        });
-        expect((legacy.decryptShieldedUtxos as jest.Mock).mock.contexts[0]).toBe(legacy);
-    });
-
-    it('rejects an account not issued by this wallet', async () => {
-        const account = getAccount();
-        await expect(
-            wallet.features[TSPPShieldedKeys]?.getPublicKeys({
-                account: {
-                    address: account.address,
-                    publicKey: account.publicKey,
-                    chains: account.chains,
-                    features: account.features,
-                },
-            })
-        ).rejects.toThrow(WalletAccountError);
-        expect(legacy.getShieldedPublicKeys).not.toHaveBeenCalled();
-    });
-
-    it('rejects an unsupported version before calling the legacy adapter', async () => {
-        await expect(
-            wallet.features[TSPPShieldedKeys]?.grantView({
-                account: getAccount(),
-                durationSeconds: 60,
-                version: 'v2',
-            } as unknown as Parameters<TSPPShieldedKeysFeature[typeof TSPPShieldedKeys]['grantView']>[0])
-        ).rejects.toThrow(WalletConfigError);
-        expect(legacy.grantShieldedView).not.toHaveBeenCalled();
-    });
-
-    it('rejects a saved feature callback after disconnecting', async () => {
-        const feature = wallet.features[TSPPShieldedKeys];
-        const account = getAccount();
-        await legacy.disconnect();
-        await expect(feature?.decryptUtxos({ account, requests: [decryptRequest()] })).rejects.toThrow(
-            WalletNotConnectedError
-        );
-        expect(legacy.decryptShieldedUtxos).not.toHaveBeenCalled();
-    });
-
-    it('round-trips through StandardWalletAdapter without calling signMessage', async () => {
-        // The published wallet-adapter-base types predate this workspace's feature types.
-        const adapter = new StandardWalletAdapter({
-            wallet: wallet as unknown as WalletAdapterCompatibleStandardWallet,
-        });
-        await adapter.connect();
-        await expect(adapter.getShieldedPublicKeys?.()).resolves.toEqual(publicKeysV1);
-        await expect(adapter.decryptShieldedUtxos?.({ requests: [decryptRequest()] })).resolves.toEqual({
-            plaintexts: [new Uint8Array(13).fill(9)],
-            nullifierSecret,
-        });
-        await expect(adapter.grantShieldedView?.({ durationSeconds: 60 })).resolves.toEqual({ expiresAt });
-        expect(legacy.signMessage).not.toHaveBeenCalled();
-        adapter.destroy();
     });
 });
