@@ -37,8 +37,16 @@ function taggedKey(fill: number): Uint8Array {
     return key;
 }
 
-function shieldedAddress(viewingPublicKey: Uint8Array): Uint8Array {
+function shieldedAddress(
+    viewingPublicKey: Uint8Array,
+    signerPublicKey: Uint8Array = publicKey.toBytes(),
+    scheme = 0x01,
+    padding = 0x00
+): Uint8Array {
     const address = new Uint8Array(99).fill(1);
+    address[0] = scheme;
+    address.set(signerPublicKey, 1);
+    address[33] = padding;
     address.set(viewingPublicKey, 66);
     return address;
 }
@@ -99,7 +107,7 @@ describe('StandardWalletAdapter shielded keys', () => {
         }));
         grantView = jest.fn(async () => ({ expiresAt }));
         signMessage = jest.fn();
-        feature = { version: '1.0.0', getPublicKeys, decryptUtxos, grantView };
+        feature = { version: '1.0.0', supportedVersions: ['v1', 'v0'], getPublicKeys, decryptUtxos, grantView };
         wallet = {
             version: '1.0.0',
             name: 'Test wallet',
@@ -134,6 +142,7 @@ describe('StandardWalletAdapter shielded keys', () => {
 
     function expectNoMethods() {
         for (const method of methods) expect(method in adapter).toBe(false);
+        expect(adapter.supportedShieldedKeysVersions).toBeUndefined();
     }
 
     function expectNoWalletCalls() {
@@ -143,7 +152,16 @@ describe('StandardWalletAdapter shielded keys', () => {
     }
 
     describe('feature detection', () => {
-        it('exposes all three methods after connecting', () => {
+        it('exposes all three methods and frozen supportedVersions after connecting', () => {
+            for (const method of methods) expect(typeof adapter[method]).toBe('function');
+            expect(adapter.supportedShieldedKeysVersions).toEqual(['v1', 'v0']);
+            expect(Object.isFrozen(adapter.supportedShieldedKeysVersions)).toBe(true);
+        });
+
+        it('keeps known versions and ignores unknown future string versions', () => {
+            Object.assign(feature, { supportedVersions: ['v1', 'v2', 'v1'] });
+            change({ features: wallet.features });
+            expect(adapter.supportedShieldedKeysVersions).toEqual(['v1']);
             for (const method of methods) expect(typeof adapter[method]).toBe('function');
         });
 
@@ -151,8 +169,43 @@ describe('StandardWalletAdapter shielded keys', () => {
             undefined,
             null,
             {},
-            { version: '2.0.0', getPublicKeys: jest.fn(), decryptUtxos: jest.fn(), grantView: jest.fn() },
-            { version: '1.0.0', getPublicKeys: jest.fn(), decryptUtxos: jest.fn() },
+            {
+                version: '2.0.0',
+                supportedVersions: ['v1'],
+                getPublicKeys: jest.fn(),
+                decryptUtxos: jest.fn(),
+                grantView: jest.fn(),
+            },
+            { version: '1.0.0', supportedVersions: ['v1'], getPublicKeys: jest.fn(), decryptUtxos: jest.fn() },
+            { version: '1.0.0', getPublicKeys: jest.fn(), decryptUtxos: jest.fn(), grantView: jest.fn() },
+            {
+                version: '1.0.0',
+                supportedVersions: [],
+                getPublicKeys: jest.fn(),
+                decryptUtxos: jest.fn(),
+                grantView: jest.fn(),
+            },
+            {
+                version: '1.0.0',
+                supportedVersions: ['v2'],
+                getPublicKeys: jest.fn(),
+                decryptUtxos: jest.fn(),
+                grantView: jest.fn(),
+            },
+            {
+                version: '1.0.0',
+                supportedVersions: ['v1', 1],
+                getPublicKeys: jest.fn(),
+                decryptUtxos: jest.fn(),
+                grantView: jest.fn(),
+            },
+            {
+                version: '1.0.0',
+                supportedVersions: 'v1',
+                getPublicKeys: jest.fn(),
+                decryptUtxos: jest.fn(),
+                grantView: jest.fn(),
+            },
         ])('does not expose unsupported or malformed features (%p)', (unsupportedFeature) => {
             Object.assign(wallet.features, { [TSPPShieldedKeys]: unsupportedFeature });
             change({ features: wallet.features });
@@ -206,11 +259,24 @@ describe('StandardWalletAdapter shielded keys', () => {
             expect(onError).toHaveBeenCalledTimes(1);
         });
 
+        it('accepts a PDA scheme byte (0x02) matching the connected account', async () => {
+            const pdaOutput = {
+                shieldedAddress: shieldedAddress(taggedKey(2), publicKey.toBytes(), 0x02),
+                version: 'v1' as const,
+            };
+            getPublicKeys.mockResolvedValue(pdaOutput);
+            await expect(adapter.getShieldedPublicKeys?.()).resolves.toEqual(pdaOutput);
+        });
+
         it.each([
             undefined,
             {},
             { shieldedAddress: new Uint8Array(98), version: 'v1' },
             { shieldedAddress: new Uint8Array(99).fill(1), version: 'v1' },
+            { shieldedAddress: shieldedAddress(taggedKey(2), PublicKey.default.toBytes()), version: 'v1' },
+            { shieldedAddress: shieldedAddress(taggedKey(2), publicKey.toBytes(), 0x00), version: 'v1' },
+            { shieldedAddress: shieldedAddress(taggedKey(2), publicKey.toBytes(), 0x03), version: 'v1' },
+            { shieldedAddress: shieldedAddress(taggedKey(2), publicKey.toBytes(), 0x01, 0x01), version: 'v1' },
             { shieldedAddress: Array.from(shieldedAddress(taggedKey(2))), version: 'v1' },
             { shieldedAddress: shieldedAddress(taggedKey(2)) },
             { shieldedAddress: shieldedAddress(taggedKey(2)), version: 'v0' },
@@ -430,6 +496,18 @@ describe('StandardWalletAdapter shielded keys', () => {
 
         it.each(cases)('%s rejects an unknown version before contacting the wallet', async (method) => {
             await expect(calls[method](adapter, 'v2')).rejects.toThrow(WalletConfigError);
+            expectNoWalletCalls();
+        });
+
+        it.each(cases)('%s rejects a version not in supportedVersions before contacting the wallet', async (method) => {
+            Object.assign(feature, { supportedVersions: ['v1'] });
+            await expect(calls[method](adapter, 'v0')).rejects.toThrow(WalletConfigError);
+            expectNoWalletCalls();
+        });
+
+        it.each(cases)('%s rejects omitted default version v1 when wallet only advertises v0', async (method) => {
+            Object.assign(feature, { supportedVersions: ['v0'] });
+            await expect(calls[method](adapter)).rejects.toThrow(WalletConfigError);
             expectNoWalletCalls();
         });
 

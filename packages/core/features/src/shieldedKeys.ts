@@ -14,6 +14,12 @@ export type TSPPShieldedKeysFeature = {
         /** Version of the feature API. */
         readonly version: TSPPShieldedKeysVersion;
 
+        /**
+         * Shielded key derivation versions this wallet supports (e.g. `['v1']` or `['v1', 'v0']`).
+         * Wallets must fail closed when asked for a version not in this list.
+         */
+        readonly supportedVersions: readonly ShieldedKeysVersion[];
+
         /** Return the account's shielded address and key version. */
         readonly getPublicKeys: TSPPGetPublicKeysMethod;
 

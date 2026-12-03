@@ -35,22 +35,47 @@ export const WalletShieldedKeysError: WalletErrorConstructor =
 export type WalletShieldedKeysError = WalletAdapterBase.WalletError;
 
 const SHIELDED_ADDRESS_LENGTH = 99;
+const SIGNING_PUBLIC_KEY_LENGTH = 34;
+const SIGNING_SCHEME_ED25519 = 0x01;
+const SIGNING_SCHEME_PDA = 0x02;
 const TAGGED_X25519_PUBLIC_KEY_LENGTH = 33;
 const X25519_PUBLIC_KEY_TAG = 0x04;
 const SALT_LENGTH = 16;
 const MAX_U32 = 0xffffffff;
 
-/** Return the wallet's `tspp:shieldedKeys` feature if it has version 1.0.0 and all methods. */
-export function getShieldedKeysFeature(features: object): TSPPShieldedKeysFeature[typeof TSPPShieldedKeys] | undefined {
+export interface ResolvedShieldedKeysFeature {
+    readonly feature: TSPPShieldedKeysFeature[typeof TSPPShieldedKeys];
+    readonly supportedVersions: readonly ShieldedKeysVersion[];
+}
+
+/** Copy and deduplicate known shielded keys versions from a wallet's `supportedVersions` list. */
+export function parseSupportedShieldedKeysVersions(raw: unknown): readonly ShieldedKeysVersion[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const versions: ShieldedKeysVersion[] = [];
+    for (const value of Array.from(raw as unknown[])) {
+        if (typeof value !== 'string') return undefined;
+        if ((value === 'v0' || value === 'v1') && !versions.includes(value)) {
+            versions.push(value);
+        }
+    }
+    return versions.length ? Object.freeze(versions) : undefined;
+}
+
+/** Return the wallet's `tspp:shieldedKeys` feature and validated versions if version 1.0.0 with all methods. */
+export function getShieldedKeysFeature(features: object): ResolvedShieldedKeysFeature | undefined {
     const feature = (features as Partial<TSPPShieldedKeysFeature>)[TSPPShieldedKeys];
-    return feature &&
-        typeof feature === 'object' &&
-        feature.version === '1.0.0' &&
-        typeof feature.getPublicKeys === 'function' &&
-        typeof feature.decryptUtxos === 'function' &&
-        typeof feature.grantView === 'function'
-        ? feature
-        : undefined;
+    if (
+        !feature ||
+        typeof feature !== 'object' ||
+        feature.version !== '1.0.0' ||
+        typeof feature.getPublicKeys !== 'function' ||
+        typeof feature.decryptUtxos !== 'function' ||
+        typeof feature.grantView !== 'function'
+    ) {
+        return undefined;
+    }
+    const supportedVersions = parseSupportedShieldedKeysVersions(feature.supportedVersions);
+    return supportedVersions ? { feature, supportedVersions } : undefined;
 }
 
 function isUint8Array(value: unknown): value is Uint8Array {
@@ -115,16 +140,31 @@ export function parseDecryptRequests(requests: unknown): TSPPDecryptRequest[] {
     });
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
 /**
  * Validate the wallet's public keys and return a copy. Rejects missing/mismatched
- * `version` so a wallet cannot silently fall back.
+ * `version` and addresses whose signer key does not match the connected account.
  */
-export function checkPublicKeysOutput(expectedVersion: ShieldedKeysVersion, output: unknown): TSPPGetPublicKeysOutput {
+export function checkPublicKeysOutput(
+    expectedVersion: ShieldedKeysVersion,
+    expectedSignerPublicKey: Uint8Array,
+    output: unknown
+): TSPPGetPublicKeysOutput {
     const o = isRecord(output) ? output : null;
     const shieldedAddress = copyBytes(o?.shieldedAddress, SHIELDED_ADDRESS_LENGTH);
     const viewingKeyOffset = SHIELDED_ADDRESS_LENGTH - TAGGED_X25519_PUBLIC_KEY_LENGTH;
     if (
         !shieldedAddress ||
+        (shieldedAddress[0] !== SIGNING_SCHEME_ED25519 && shieldedAddress[0] !== SIGNING_SCHEME_PDA) ||
+        shieldedAddress[SIGNING_PUBLIC_KEY_LENGTH - 1] !== 0x00 ||
+        !bytesEqual(shieldedAddress.subarray(1, 33), expectedSignerPublicKey) ||
         shieldedAddress[viewingKeyOffset] !== X25519_PUBLIC_KEY_TAG ||
         o?.version !== expectedVersion
     ) {

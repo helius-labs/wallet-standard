@@ -23,6 +23,7 @@ import {
 } from '@solana/wallet-adapter-base';
 import {
     DEFAULT_SHIELDED_KEYS_VERSION,
+    type ShieldedKeysVersion,
     SolanaSignAndSendTransaction,
     type SolanaSignAndSendTransactionFeature,
     SolanaSignIn,
@@ -78,6 +79,7 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
     #disconnecting: boolean;
     #off: (() => void) | null;
     #supportedTransactionVersions: SupportedTransactionVersions;
+    #supportedShieldedKeysVersions: readonly ShieldedKeysVersion[] | undefined;
     readonly #wallet: WalletAdapterCompatibleStandardWallet;
     readonly #readyState: WalletReadyState =
         typeof window === 'undefined' || typeof document === 'undefined'
@@ -112,6 +114,10 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         return this.#supportedTransactionVersions;
     }
 
+    get supportedShieldedKeysVersions(): readonly ShieldedKeysVersion[] | undefined {
+        return this.#supportedShieldedKeysVersions;
+    }
+
     get wallet(): WalletAdapterCompatibleStandardWallet {
         return this.#wallet;
     }
@@ -138,6 +144,7 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         this.#publicKey = null;
         this.#connecting = false;
         this.#disconnecting = false;
+        this.#supportedShieldedKeysVersions = undefined;
 
         const off = this.#off;
         if (off) {
@@ -241,11 +248,14 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
             delete this.signMessage;
         }
 
-        if (getShieldedKeysFeature(this.#wallet.features) && this.#account?.features.includes(TSPPShieldedKeys)) {
+        const shieldedKeys = getShieldedKeysFeature(this.#wallet.features);
+        if (shieldedKeys && this.#account?.features.includes(TSPPShieldedKeys)) {
+            this.#supportedShieldedKeysVersions = shieldedKeys.supportedVersions;
             this.getShieldedPublicKeys = this.#getShieldedPublicKeys;
             this.decryptShieldedUtxos = this.#decryptShieldedUtxos;
             this.grantShieldedView = this.#grantShieldedView;
         } else {
+            this.#supportedShieldedKeysVersions = undefined;
             delete this.getShieldedPublicKeys;
             delete this.decryptShieldedUtxos;
             delete this.grantShieldedView;
@@ -493,10 +503,11 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
                 if (input !== undefined && !isRecord(input)) {
                     throw new WalletConfigError('Malformed getPublicKeys input');
                 }
-                return parseShieldedKeysVersion(input?.version);
+                return { version: parseShieldedKeysVersion(input?.version) };
             },
-            (feature, account, version) => feature.getPublicKeys({ account, ...(version && { version }) }),
-            (output, version) => checkPublicKeysOutput(version ?? DEFAULT_SHIELDED_KEYS_VERSION, output)
+            (feature, account, { version }) => feature.getPublicKeys({ account, ...(version && { version }) }),
+            (output, { version }, expectedSignerPublicKey) =>
+                checkPublicKeysOutput(version ?? DEFAULT_SHIELDED_KEYS_VERSION, expectedSignerPublicKey, output)
         );
     }
 
@@ -540,30 +551,35 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         );
     }
 
-    async #callShieldedKeys<P, T>(
+    async #callShieldedKeys<P extends { readonly version: ShieldedKeysVersion | undefined }, T>(
         parseInput: () => P,
         call: (
             feature: TSPPShieldedKeysFeature[typeof TSPPShieldedKeys],
             account: WalletAccount,
             parsed: P
         ) => Promise<unknown>,
-        checkOutput: (output: unknown, parsed: P) => T
+        checkOutput: (output: unknown, parsed: P, expectedSignerPublicKey: Uint8Array) => T
     ): Promise<T> {
         try {
             const account = this.#account;
-            if (!account) throw new WalletNotConnectedError();
+            const publicKey = this.#publicKey;
+            if (!account || !publicKey) throw new WalletNotConnectedError();
             // The wallet and the output check use this copy, never the caller's objects.
             const parsed = parseInput();
 
-            const feature = getShieldedKeysFeature(this.#wallet.features);
-            if (!feature) throw new WalletConfigError('Wallet does not support tspp:shieldedKeys version 1.0.0');
+            const resolved = getShieldedKeysFeature(this.#wallet.features);
+            if (!resolved) throw new WalletConfigError('Wallet does not support tspp:shieldedKeys version 1.0.0');
             if (!account.features.includes(TSPPShieldedKeys)) {
                 throw new WalletAccountError('Account does not support shielded keys');
+            }
+            const effectiveVersion = parsed.version ?? DEFAULT_SHIELDED_KEYS_VERSION;
+            if (!resolved.supportedVersions.includes(effectiveVersion)) {
+                throw new WalletConfigError(`Wallet does not support shielded keys version "${effectiveVersion}"`);
             }
 
             let output: unknown;
             try {
-                output = await call(feature, account, parsed);
+                output = await call(resolved.feature, account, parsed);
             } catch {
                 throw new WalletShieldedKeysError('Wallet denied or failed the shielded keys request');
             }
@@ -572,7 +588,7 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
             if (this.#account.address !== account.address) {
                 throw new WalletAccountError('Wallet account changed during the shielded keys request');
             }
-            return checkOutput(output, parsed);
+            return checkOutput(output, parsed, publicKey.toBytes());
         } catch (cause) {
             // Wallet errors can contain private data, so their message and cause are dropped.
             const error =
