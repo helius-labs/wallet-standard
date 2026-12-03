@@ -22,6 +22,7 @@ import {
     WalletSignTransactionError,
 } from '@solana/wallet-adapter-base';
 import {
+    type PrivacyRingsKeyDerivationVersion,
     SolanaSignAndSendTransaction,
     type SolanaSignAndSendTransactionFeature,
     SolanaSignIn,
@@ -30,8 +31,11 @@ import {
     SolanaSignMessage,
     SolanaSignTransaction,
     type SolanaSignTransactionFeature,
+    type DecryptUtxosOutput,
+    type GetPublicKeysOutput,
+    type GrantViewOutput,
 } from '@solana/wallet-standard-features';
-import { getChainForEndpoint, getCommitment } from '@solana/wallet-standard-util';
+import { getChainForEndpoint, getCommitment, getPrivacyRingsKeysClient } from '@solana/wallet-standard-util';
 import type { Connection, TransactionSignature } from '@solana/web3.js';
 import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
 import type { WalletAccount } from '@wallet-standard/base';
@@ -44,6 +48,12 @@ import {
 } from '@wallet-standard/features';
 import { arraysEqual } from '@wallet-standard/wallet';
 import bs58 from 'bs58';
+import {
+    type DecryptPrivacyRingsUtxosInput,
+    type GetPrivacyRingsPublicKeysInput,
+    type GrantPrivacyRingsViewInput,
+    mapPrivacyRingsKeysError,
+} from './privacyRingsKeys.js';
 
 /** TODO: docs */
 export interface StandardWalletAdapterConfig {
@@ -58,6 +68,7 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
     #disconnecting: boolean;
     #off: (() => void) | null;
     #supportedTransactionVersions: SupportedTransactionVersions;
+    #supportedPrivacyRingsKeyDerivationVersions: readonly PrivacyRingsKeyDerivationVersion[] | undefined;
     readonly #wallet: WalletAdapterCompatibleStandardWallet;
     readonly #readyState: WalletReadyState =
         typeof window === 'undefined' || typeof document === 'undefined'
@@ -92,6 +103,10 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         return this.#supportedTransactionVersions;
     }
 
+    get supportedPrivacyRingsKeyDerivationVersions(): readonly PrivacyRingsKeyDerivationVersion[] | undefined {
+        return this.#supportedPrivacyRingsKeyDerivationVersions;
+    }
+
     get wallet(): WalletAdapterCompatibleStandardWallet {
         return this.#wallet;
     }
@@ -118,6 +133,7 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
         this.#publicKey = null;
         this.#connecting = false;
         this.#disconnecting = false;
+        this.#supportedPrivacyRingsKeyDerivationVersions = undefined;
 
         const off = this.#off;
         if (off) {
@@ -219,6 +235,25 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
             this.signMessage = this.#signMessage;
         } else {
             delete this.signMessage;
+        }
+
+        const privacyRingsKeys = this.#account
+            ? getPrivacyRingsKeysClient(this.#wallet, this.#account, {
+                  getCurrentAccount: () => this.#account,
+              })
+            : undefined;
+        if (privacyRingsKeys) {
+            this.#supportedPrivacyRingsKeyDerivationVersions = privacyRingsKeys.supportedVersions;
+            this.getPrivacyRingsPublicKeys = (input) =>
+                this.#runPrivacyRingsKeys(() => privacyRingsKeys.getPublicKeys(input));
+            this.decryptPrivacyRingsUtxos = (input) =>
+                this.#runPrivacyRingsKeys(() => privacyRingsKeys.decryptUtxos(input));
+            this.grantPrivacyRingsView = (input) => this.#runPrivacyRingsKeys(() => privacyRingsKeys.grantView(input));
+        } else {
+            this.#supportedPrivacyRingsKeyDerivationVersions = undefined;
+            delete this.getPrivacyRingsPublicKeys;
+            delete this.decryptPrivacyRingsUtxos;
+            delete this.grantPrivacyRingsView;
         }
 
         if (SolanaSignIn in this.#wallet.features) {
@@ -451,6 +486,20 @@ export class StandardWalletAdapter extends BaseWalletAdapter implements Standard
                 throw new WalletSignMessageError(error?.message, error);
             }
         } catch (error: any) {
+            this.emit('error', error);
+            throw error;
+        }
+    }
+
+    getPrivacyRingsPublicKeys: ((input?: GetPrivacyRingsPublicKeysInput) => Promise<GetPublicKeysOutput>) | undefined;
+    decryptPrivacyRingsUtxos: ((input: DecryptPrivacyRingsUtxosInput) => Promise<DecryptUtxosOutput>) | undefined;
+    grantPrivacyRingsView: ((input: GrantPrivacyRingsViewInput) => Promise<GrantViewOutput>) | undefined;
+
+    async #runPrivacyRingsKeys<T>(call: () => Promise<T>): Promise<T> {
+        try {
+            return await call();
+        } catch (cause) {
+            const error = mapPrivacyRingsKeysError(cause);
             this.emit('error', error);
             throw error;
         }

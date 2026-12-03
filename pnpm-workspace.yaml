@@ -5,3 +5,8 @@ onlyBuiltDependencies:
   - bigint-buffer
   - bufferutil
   - utf-8-validate
+
+allowBuilds:
+  bigint-buffer: true
+  bufferutil: true
+  utf-8-validate: true
